@@ -210,6 +210,8 @@ let orderManagementShipmentProgressCache: {
   expiresAt: number;
   data: Map<string, TradeShipmentProgressEntry[]>;
 } | null = null;
+let orderManagementShipmentProgressInFlight: Promise<Map<string, TradeShipmentProgressEntry[]>> | null = null;
+const SHIPMENT_PROGRESS_DEADLINE_MS = 3_000;
 
 function fixGoogleServiceAccountJson(raw: string) {
   const credentials = JSON.parse(raw);
@@ -258,17 +260,52 @@ function isShipmentProgressSheet(sheet: { title: string; hidden?: boolean }) {
 }
 
 async function getOrderManagementShipmentProgressByInvoice() {
-  const sheets = getInventorySheetsClient();
-  if (!sheets) return new Map<string, TradeShipmentProgressEntry[]>();
-
   const now = Date.now();
   if (orderManagementShipmentProgressCache && orderManagementShipmentProgressCache.expiresAt > now) {
     return orderManagementShipmentProgressCache.data;
   }
+  if (orderManagementShipmentProgressInFlight) return orderManagementShipmentProgressInFlight;
 
+  const sheets = getInventorySheetsClient();
+  if (!sheets) return new Map<string, TradeShipmentProgressEntry[]>();
+
+  const controller = new AbortController();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    deadlineTimer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Shipment progress sheet timed out"));
+    }, SHIPMENT_PROGRESS_DEADLINE_MS);
+  });
+  const pending = Promise.race([loadOrderManagementShipmentProgress(sheets, controller.signal), deadline])
+    .then((data) => {
+      orderManagementShipmentProgressCache = { expiresAt: Date.now() + 20_000, data };
+      return data;
+    })
+    .catch((error) => {
+      console.warn("[OrderManagement] Shipment progress unavailable; using delivery histories", error);
+      const empty = new Map<string, TradeShipmentProgressEntry[]>();
+      orderManagementShipmentProgressCache = { expiresAt: Date.now() + 20_000, data: empty };
+      return empty;
+    })
+    .finally(() => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      orderManagementShipmentProgressInFlight = null;
+    });
+  orderManagementShipmentProgressInFlight = pending;
+  return pending;
+}
+
+async function loadOrderManagementShipmentProgress(
+  sheets: NonNullable<ReturnType<typeof getInventorySheetsClient>>,
+  signal: AbortSignal,
+) {
   const metadata = await sheets.spreadsheets.get({
     spreadsheetId: TRADE_SHIPMENT_SPREADSHEET_ID,
     fields: "sheets.properties(title,index,hidden)",
+  }, {
+    signal,
+    timeout: SHIPMENT_PROGRESS_DEADLINE_MS,
   }).catch((error) => {
     throw getShipmentSheetAccessError(error);
   });
@@ -283,15 +320,16 @@ async function getOrderManagementShipmentProgressByInvoice() {
     .sort((a, b) => a.index - b.index);
 
   if (tabs.length === 0) {
-    const empty = new Map<string, TradeShipmentProgressEntry[]>();
-    orderManagementShipmentProgressCache = { expiresAt: now + 20_000, data: empty };
-    return empty;
+    return new Map<string, TradeShipmentProgressEntry[]>();
   }
 
   const response = await sheets.spreadsheets.values.batchGet({
     spreadsheetId: TRADE_SHIPMENT_SPREADSHEET_ID,
     ranges: tabs.map((tab) => `${quoteShipmentSheetName(tab.title)}!B:G`),
     valueRenderOption: "FORMATTED_VALUE",
+  }, {
+    signal,
+    timeout: SHIPMENT_PROGRESS_DEADLINE_MS,
   }).catch((error) => {
     throw getShipmentSheetAccessError(error);
   });
@@ -299,10 +337,6 @@ async function getOrderManagementShipmentProgressByInvoice() {
   const progressByInvoice = parseShipmentProgressSheetRows(
     (response.data.valueRanges ?? []).map((valueRange) => valueRange.values ?? []),
   );
-  orderManagementShipmentProgressCache = {
-    expiresAt: now + 20_000,
-    data: progressByInvoice,
-  };
   return progressByInvoice;
 }
 
