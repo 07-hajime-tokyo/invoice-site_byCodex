@@ -216,7 +216,7 @@ function fullRestoreInventoryValues(snapshot: FullRestoreInventorySnapshot): Ins
     ebayListingUrl: snapshot.ebayListingUrl ?? null,
     ebayOrderUrl: snapshot.ebayOrderUrl ?? null,
     ebayOrderStatus: normalizeEbayOrderStatus(snapshot.ebayOrderStatus ?? "normal"),
-    isDeleted: Number(snapshot.isDeleted ?? 0),
+    isDeleted: 0,
   };
 }
 

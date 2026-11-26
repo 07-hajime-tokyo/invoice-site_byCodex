@@ -1,3 +1,4 @@
+import { addInboundReceipt, assertInboundQuantity } from "./inboundAccounting";
 import { parseMoneyNumber } from "./inventoryMoney";
 import { getOrderRowsFromTradeRecords } from "./orderTradeRows";
 import { invoiceNoPrefixFromDeliveryNo } from "./deliveryInvoiceAttribution";
@@ -346,7 +347,9 @@ async function ensureStockLabelsForInventories<T extends {
       labelMap.set(inventoryId, labels);
     }
   }
-  return Promise.all(inventories.map(async (inventory) => {
+  const result: Array<T & { itemLabels: InventoryItemLabelView[] }> = [];
+  // 初回発行は商品ごとに完了させ、空のラベル範囲への同時挿入を避ける。
+  for (const inventory of inventories) {
     const inventoryId = Number(inventory.id);
     const existingLabels = labelMap.get(inventoryId) ?? [];
     const quantity = inventoryStockQuantity(inventory.quantity);
@@ -368,11 +371,12 @@ async function ensureStockLabelsForInventories<T extends {
           sourceKey: `inventory:${inventoryId}`,
         })
       : existingLabels;
-    return {
+    result.push({
       ...inventory,
       itemLabels: labels.map(toInventoryItemLabelView),
-    };
-  }));
+    });
+  }
+  return result;
 }
 
 function localPurchaseMatchesInventoryForLinkedDelete(
@@ -537,34 +541,79 @@ export const zaicoRouter = router({
           // Zaico連携ON: Zaico APIに入庫処理を送信
           result = await completePurchase(input.purchaseId, input.purchaseDate, input.purchaseItems, operatorToken);
         } else {
-          // Zaico連携OFF: ローカルDBの発注ステータスをpurchasedに更新し、在庫数を増加する
-          // purchaseIdはzaicoId または id（zaicoIdがNULLの場合）として検索
-          const localPurchaseRows = await getLocalPurchases();
-          const localPurchase = localPurchaseRows.find(
-            (p) => p.zaicoId === input.purchaseId || p.id === input.purchaseId
-          );
-          if (localPurchase) {
-            await updateLocalPurchaseStatus(localPurchase.id, "purchased", input.purchaseDate);
-            await ensureInventoryItemLabels({
-              purchaseId: localPurchase.id,
-              localInventoryId: localPurchase.localInventoryId ?? input.purchaseItems[0]?.inventory_id ?? null,
-              legacyManagementNo: localPurchase.managementNo,
-              title: localPurchase.title ?? input.historyData?.title ?? "",
-              quantity: localPurchase.quantity ?? (Number(input.purchaseItems[0]?.quantity ?? 1) || 1),
-              status: "received",
-              sourceKey: localPurchase.managementNo ? `management:${localPurchase.managementNo}` : null,
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
+          const { localInventories, localPurchases } = await import("../../drizzle/schema");
+          const purchase = (await getLocalPurchases()).find(row => row.zaicoId === input.purchaseId || row.id === input.purchaseId);
+          const entries = new Map<number, { quantity: number; unitPrice: string }>();
+          for (const item of input.purchaseItems) {
+            const inventory = await getLocalInventoryByZaicoIdOrId(item.inventory_id);
+            if (!inventory) throw new TRPCError({ code: "NOT_FOUND", message: "入庫対象の在庫が見つかりません" });
+            const quantity = Number(item.quantity);
+            assertInboundQuantity(0, quantity);
+            entries.set(inventory.id, {
+              quantity: quantity + (entries.get(inventory.id)?.quantity ?? 0),
+              unitPrice: item.unit_price,
             });
           }
-          // 在庫数を増加する
-          for (const item of input.purchaseItems) {
-            const localInv = await getLocalInventoryByZaicoIdOrId(item.inventory_id);
-            if (localInv) {
-              const addQty = parseInt(item.quantity, 10) || 1;
-              const newQty = (localInv.quantity ?? 0) + addQty;
-              await updateLocalInventory(localInv.id, { quantity: newQty });
+          if (!entries.size) throw new TRPCError({ code: "BAD_REQUEST", message: "入庫対象を指定してください" });
+          const workerName = resolveWorkOperatorName(input.operatorName, ctx.user?.name ?? ctx.user?.email ?? null);
+          return db.transaction(async tx => {
+            const locked = [];
+            for (const id of [...entries.keys()].sort((a, b) => a - b)) {
+              const [inventory] = await tx.select().from(localInventories)
+                .where(eq(localInventories.id, id)).limit(1).for("update");
+              if (!inventory || inventory.isDeleted) {
+                throw new TRPCError({ code: "NOT_FOUND", message: "入庫対象の在庫が見つかりません" });
+              }
+              locked.push(inventory);
             }
-          }
-          result = { code: 200, status: "ok", message: "入庫処理完了（ローカルDB）" };
+            const [lockedPurchase] = purchase
+              ? await tx.select().from(localPurchases).where(eq(localPurchases.id, purchase.id)).limit(1).for("update")
+              : [];
+            const single = locked.length === 1;
+            for (const inventory of locked) {
+              const entry = entries.get(inventory.id)!;
+              if (single && lockedPurchase?.localInventoryId && lockedPurchase.localInventoryId !== inventory.id) {
+                throw new TRPCError({ code: "CONFLICT", message: "発注と入庫対象の在庫が一致しません" });
+              }
+              if (single && lockedPurchase?.quantity && entry.quantity < lockedPurchase.quantity) {
+                throw new TRPCError({ code: "BAD_REQUEST", message: "分割入庫は商品IDごとの入庫スキャンを使用してください" });
+              }
+              const managementNo = getInventoryManagementNo(inventory.etc) || lockedPurchase?.managementNo || input.historyData?.kanriNo || null;
+              await addInboundReceipt(tx, {
+                inventoryId: inventory.id,
+                zaicoInventoryId: inventory.zaicoId,
+                purchaseHistoryKeys: single ? [input.purchaseId, lockedPurchase?.id ?? input.purchaseId] : [],
+                managementNo,
+                incoming: entry.quantity,
+                ordered: single ? lockedPurchase?.quantity : null,
+              }, {
+                zaicoId: input.purchaseId,
+                kanriNo: managementNo,
+                title: inventory.title,
+                category: inventory.category ?? input.historyData?.category ?? null,
+                supplier: inventory.supplierName ?? input.historyData?.supplier ?? null,
+                unitPrice: (single ? input.historyData?.unitPrice : undefined) ?? entry.unitPrice,
+                purchaseDate: input.purchaseDate,
+                operatorName: workerName,
+              }, { sourceType: "purchase", sourceId: String(input.purchaseId), details: { purchaseId: input.purchaseId } });
+            }
+            if (lockedPurchase) {
+              await tx.update(localPurchases).set({ status: "purchased", receivedDate: input.purchaseDate })
+                .where(eq(localPurchases.id, lockedPurchase.id));
+              await ensureInventoryItemLabels({
+                purchaseId: lockedPurchase.id,
+                localInventoryId: lockedPurchase.localInventoryId ?? locked[0].id,
+                legacyManagementNo: lockedPurchase.managementNo,
+                title: lockedPurchase.title ?? locked[0].title,
+                quantity: lockedPurchase.quantity ?? entries.get(locked[0].id)!.quantity,
+                status: "received",
+                sourceKey: lockedPurchase.managementNo ? `management:${lockedPurchase.managementNo}` : null,
+              }, tx);
+            }
+            return { code: 200, status: "ok", message: "入庫処理完了（ローカルDB）" };
+          });
         }
 
         // 入庫履歴をDBに保存

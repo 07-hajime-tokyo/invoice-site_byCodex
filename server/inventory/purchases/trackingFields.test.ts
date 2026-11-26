@@ -11,7 +11,7 @@ describe("追跡保存の入力規則", () => {
     for (const trackingNumber of [undefined, null, "", "  "]) {
       expect(
         buildPurchaseTrackingUpdate({ zaicoId: 1, trackingNumber })
-      ).toEqual({ trackingNumber: null, carrier: null });
+      ).toEqual({ trackingNumber: null, carrier: null, shipDate: null });
     }
   });
   it("番号を指定せず配送業者とメモだけを更新できる", () => {
@@ -39,7 +39,7 @@ describe("追跡保存の入力規則", () => {
     expect(normalizePurchaseTrackingValue(" A B ")).toBe("A B");
     expect(normalizePurchaseTrackingValue(" \t ")).toBeNull();
   });
-  it("未一致を拒否するのは非空の番号を指定したときだけ", () => {
+  it("登録・解除ともに対象の発注が必要で、メモ単独の更新は対象外", () => {
     expect(() =>
       assertLocalPurchaseTrackingSynced(
         { zaicoId: 1, trackingNumber: "TRACK" },
@@ -54,7 +54,7 @@ describe("追跡保存の入力規則", () => {
     ).not.toThrow();
     expect(() =>
       assertLocalPurchaseTrackingSynced({ zaicoId: 1, trackingNumber: null }, 0)
-    ).not.toThrow();
+    ).toThrow("見つかりませんでした");
     expect(() =>
       assertLocalPurchaseTrackingSynced({ zaicoId: 1, note: "メモ" }, 0)
     ).not.toThrow();

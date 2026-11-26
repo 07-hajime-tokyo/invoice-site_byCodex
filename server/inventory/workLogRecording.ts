@@ -1,3 +1,5 @@
+import type { AppDatabase } from "../_core/database";
+type WorkLogExecutor = Pick<AppDatabase, "select" | "insert" | "update">;
 import { and, desc, eq } from "drizzle-orm";
 import {
   workLogs,
@@ -16,16 +18,10 @@ export async function requireDb() {
   return db;
 }
 
-export async function ensureOptions(workerName: string, category: string) {
-  const db = await requireDb();
-  await db
-    .insert(workLogWorkers)
-    .ignore()
-    .values({ name: workerName, sortOrder: 100 });
-  await db
-    .insert(workLogCategories)
-    .ignore()
-    .values({ name: category, sortOrder: 100 });
+export async function ensureOptions(workerName: string, category: string, executor?: WorkLogExecutor) {
+  const db = executor ?? await requireDb();
+  await db.insert(workLogWorkers).ignore().values({ name: workerName, sortOrder: 100 });
+  await db.insert(workLogCategories).ignore().values({ name: category, sortOrder: 100 });
 }
 
 function mergeDetailsJson(
@@ -81,41 +77,34 @@ type RecordWorkLogInput = {
   detailsJson?: string | null;
 };
 
-export async function recordWorkLog(input: RecordWorkLogInput) {
-  const db = await requireDb();
+export async function recordWorkLog(
+  input: RecordWorkLogInput,
+  options?: { executor?: WorkLogExecutor; standalone?: boolean },
+) {
+  const db = options?.executor ?? await requireDb();
   const workerName = cleanText(input.workerName || "野田");
   const category = cleanText(input.category || "その他");
-  await ensureOptions(workerName, category);
+  await ensureOptions(workerName, category, db);
   const status = input.status ?? "done";
   const sourceType = input.sourceType?.trim() || null;
   const sourceId = input.sourceId?.trim() || null;
   const detailsJson = input.detailsJson?.trim() || null;
 
-  if (status === "done" && sourceType) {
-    const [runningLog] = await db
-      .select()
-      .from(workLogs)
-      .where(
-        and(
-          eq(workLogs.workerName, workerName),
-          eq(workLogs.category, category),
-          eq(workLogs.status, "running")
-        )
-      )
-      .orderBy(desc(workLogs.startedAt), desc(workLogs.id))
-      .limit(1);
+  if (status === "done" && sourceType && !options?.standalone) {
+    const [runningLog] = await db.select().from(workLogs).where(and(
+      eq(workLogs.workerName, workerName),
+      eq(workLogs.category, category),
+      eq(workLogs.status, "running"),
+    )).orderBy(desc(workLogs.startedAt), desc(workLogs.id)).limit(1);
 
     if (runningLog) {
-      await db
-        .update(workLogs)
-        .set({
-          quantity: Number(runningLog.quantity ?? 0) + (input.quantity ?? 0),
-          memo: runningLog.memo || input.memo?.trim() || null,
-          sourceType: runningLog.sourceType?.trim() || sourceType,
-          sourceId: mergeSourceId(runningLog.sourceId, sourceId),
-          detailsJson: mergeDetailsJson(runningLog.detailsJson, detailsJson),
-        })
-        .where(eq(workLogs.id, runningLog.id));
+      await db.update(workLogs).set({
+        quantity: Number(runningLog.quantity ?? 0) + (input.quantity ?? 0),
+        memo: runningLog.memo || input.memo?.trim() || null,
+        sourceType: runningLog.sourceType?.trim() || sourceType,
+        sourceId: mergeSourceId(runningLog.sourceId, sourceId),
+        detailsJson: mergeDetailsJson(runningLog.detailsJson, detailsJson),
+      }).where(eq(workLogs.id, runningLog.id));
       return;
     }
   }

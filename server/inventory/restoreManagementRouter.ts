@@ -1,3 +1,4 @@
+import { restoreDeliveryItemsForInventory } from "./deliveryHistoryRestore";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { ADMIN_EMAILS } from "@shared/const";
@@ -12,6 +13,7 @@ import {
   getInventoryMemos,
   getLocalInventories,
   getLocalInventoryById,
+  getLocalInventoryByZaicoIdOrId,
   removeDeletedInventory,
   updateLocalInventory,
   upsertLocalInventory,
@@ -194,8 +196,10 @@ export const restoreManagementRouter = router({
         const record = records.find((item) => item.id === input.id);
         if (!record) throw new Error("削除済み商品が見つかりません");
         const snapshot = JSON.parse(record.snapshotJson);
+        const existingInventory = await getLocalInventoryByZaicoIdOrId(record.zaicoId);
         await upsertLocalInventory({
-          zaicoId: record.zaicoId ?? null,
+          id: existingInventory?.id,
+          zaicoId: existingInventory ? existingInventory.zaicoId : record.zaicoId ?? null,
           title: String(snapshot.title ?? record.title),
           quantity: Math.max(0, Math.round(parseFloat(String(snapshot.quantity ?? record.quantity ?? "0")) || 0)),
           unit: snapshot.unit ?? record.unit ?? "個",
@@ -210,6 +214,7 @@ export const restoreManagementRouter = router({
           ebayOrderStatus: normalizeEbayOrderStatus(snapshot.ebayOrderStatus ?? "normal"),
           isDeleted: 0,
         });
+        await restoreDeliveryItemsForInventory([record.zaicoId, existingInventory?.id, existingInventory?.zaicoId]);
         await removeDeletedInventory(input.id);
         return { success: true };
       }),
@@ -267,6 +272,13 @@ export const restoreManagementRouter = router({
           }
         }
 
+        if (restoredInventoryId != null) {
+          await restoreDeliveryItemsForInventory([
+            restoredInventoryId,
+            previousInventoryId,
+            snapshot.inventory?.zaicoId == null ? null : Number(snapshot.inventory.zaicoId),
+          ]);
+        }
         await recordInventoryChange({
           inventoryId: restoredInventoryId ?? memo.zaicoInventoryId,
           title: String(snapshot.inventory?.title ?? snapshot.purchases[0]?.title ?? memo.title ?? "完全復元"),
@@ -323,7 +335,8 @@ export const restoreManagementRouter = router({
           ebayOrderStatus: normalizeEbayOrderStatus(restored.ebayOrderStatus ?? inventory.ebayOrderStatus),
         };
 
-        await updateLocalInventory(inventory.id, nextValues);
+        await updateLocalInventory(inventory.id, { ...nextValues, isDeleted: 0 });
+        await restoreDeliveryItemsForInventory([inventory.id, inventory.zaicoId]);
         await ensureInventoryItemLabelsForInventory({
           localInventoryId: inventory.id,
           legacyManagementNo: getInventoryManagementNo(nextValues.etc),

@@ -62,6 +62,10 @@ export function buildPurchaseTrackingUpdate(input: PurchaseTrackingSyncInput) {
     update.carrier = hasOwnPurchaseTrackingField(input, "carrier")
       ? normalizePurchaseTrackingValue(input.carrier)
       : null;
+    if (update.trackingNumber === null) {
+      update.shipDate = null;
+      update.carrier = null;
+    }
   } else if (hasOwnPurchaseTrackingField(input, "carrier")) {
     update.carrier = normalizePurchaseTrackingValue(input.carrier);
   }
@@ -71,11 +75,8 @@ export function buildPurchaseTrackingUpdate(input: PurchaseTrackingSyncInput) {
   return update;
 }
 
-export function requiresLocalPurchaseTrackingTarget(
-  input: PurchaseTrackingSyncInput
-): boolean {
-  if (!hasOwnPurchaseTrackingField(input, "trackingNumber")) return false;
-  return normalizePurchaseTrackingValue(input.trackingNumber) != null;
+export function requiresLocalPurchaseTrackingTarget(input: PurchaseTrackingSyncInput): boolean {
+  return hasOwnPurchaseTrackingField(input, "trackingNumber");
 }
 
 export function assertLocalPurchaseTrackingSynced(

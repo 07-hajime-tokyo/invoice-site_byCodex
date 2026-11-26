@@ -6,9 +6,56 @@ import {
   isTradeProcurementMissing,
   isTradeRemainingStatus,
   isTradeStatusComplete,
+  isTradeShipmentConfirmed,
 } from "./tradeStatus";
 
 describe("tradeStatus", () => {
+  const confirmedRow = { id: 690003, no: 400, partner: "Maxim", productName: "Vita 1000 Black", quantity: "5.00" };
+  const confirmation = JSON.stringify({
+    version: 1, confirmedShipped: true, tradeId: confirmedRow.id, invoiceNo: confirmedRow.no,
+    partner: confirmedRow.partner, productName: confirmedRow.productName, quantity: 5,
+  });
+
+  it("keeps the specifically confirmed shipment complete despite missing registrations", () => {
+    expect(isTradeShipmentConfirmed(confirmedRow, confirmation)).toBe(true);
+    for (const registeredQty of [0, 4]) {
+      expect(deriveTradeShipmentRegistrationStatus({
+        status: "complete", invoiceNo: 400, orderedQty: 5, registeredQty,
+        shipmentConfirmed: isTradeShipmentConfirmed(confirmedRow, confirmation),
+      })).toBe("complete");
+    }
+  });
+
+  it("does not apply a confirmation to other rows or a changed order", () => {
+    for (const change of [
+      { id: 690004 }, { no: 414 }, { partner: "Sammy" },
+      { productName: "Vita 1000 White" }, { quantity: "6.00" }, { quantity: "0" },
+    ]) {
+      expect(isTradeShipmentConfirmed({ ...confirmedRow, ...change }, confirmation)).toBe(false);
+    }
+    expect(deriveTradeShipmentRegistrationStatus({
+      status: "complete", invoiceNo: 400, orderedQty: 5, registeredQty: 4,
+      shipmentConfirmed: false,
+    })).toBe("\u6b8b1");
+  });
+
+  it("ignores absent, malformed, unsupported, or revoked confirmations", () => {
+    for (const memo of [undefined, "1", "broken", "null", "{}",
+      JSON.stringify({ ...JSON.parse(confirmation), version: 2 }),
+      JSON.stringify({ ...JSON.parse(confirmation), confirmedShipped: false }),
+    ]) {
+      expect(isTradeShipmentConfirmed(confirmedRow, memo)).toBe(false);
+    }
+  });
+
+  it("still treats confirmed shipments with missing procurement as incomplete", () => {
+    const status = deriveTradeShipmentRegistrationStatus({
+      status: "", invoiceNo: 400, orderedQty: 5, registeredQty: 0, shipmentConfirmed: true,
+    });
+    expect(isTradeIncompleteForList({ status, procurementTotal: 0 })).toBe(true);
+    expect(isTradeIncompleteForList({ status, procurementTotal: 86540 })).toBe(false);
+  });
+
   it("treats complete and Japanese complete as complete", () => {
     expect(isTradeStatusComplete("complete")).toBe(true);
     expect(isTradeStatusComplete("\u5b8c\u4e86")).toBe(true);
@@ -26,56 +73,33 @@ describe("tradeStatus", () => {
     expect(
       deriveTradeShipmentRegistrationStatus({
         status: "complete",
-        invoiceNo: 390,
+        invoiceNo: 400,
         orderedQty: 10,
         registeredQty: 10,
-        actualShippedQty: 10,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: true,
       }),
     ).toBe("complete");
   });
 
-  it("uses site shipment quantities over sheet remaining status", () => {
+  it("uses selected shipment quantities over sheet remaining status", () => {
     expect(
       deriveTradeShipmentRegistrationStatus({
         status: "remaining 1",
-        invoiceNo: 393,
+        invoiceNo: 419,
         orderedQty: 10,
         registeredQty: 10,
-        actualShippedQty: 10,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: true,
       }),
     ).toBe("complete");
   });
 
-  it("shows simple remaining when actual shipments are short", () => {
+  it("shows simple remaining when registered quantities are short", () => {
     expect(
       deriveTradeShipmentRegistrationStatus({
         status: "complete",
         invoiceNo: 400,
         orderedQty: 6,
         registeredQty: 5,
-        actualShippedQty: 5,
-        fedexRegisteredQty: 5,
-        hasShipmentSignal: true,
       }),
     ).toBe("\u6b8b1");
-  });
-
-  it("counts FedEx registration as shipment registration", () => {
-    expect(
-      deriveTradeShipmentRegistrationStatus({
-        status: "complete",
-        invoiceNo: 400,
-        orderedQty: 10,
-        registeredQty: 9,
-        actualShippedQty: 10,
-        fedexRegisteredQty: 10,
-        hasShipmentSignal: true,
-      }),
-    ).toBe("complete");
   });
 
   it("keeps invoice numbers through 399 complete even without site shipment registration", () => {
@@ -85,8 +109,6 @@ describe("tradeStatus", () => {
         invoiceNo: 399,
         orderedQty: 5,
         registeredQty: 0,
-        actualShippedQty: 5,
-        hasShipmentSignal: true,
       }),
     ).toBe("complete");
     expect(
@@ -95,8 +117,6 @@ describe("tradeStatus", () => {
         invoiceNo: 399,
         orderedQty: 5,
         registeredQty: 0,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: false,
       }),
     ).toBe("complete");
   });
@@ -108,8 +128,6 @@ describe("tradeStatus", () => {
         invoiceNo: 400,
         orderedQty: 5,
         registeredQty: 0,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: false,
       }),
     ).toBe("\u767a\u9001\u767b\u9332\u672a\u5b8c\u4e86\uff08\u6b8b5\u53f0\uff09");
   });
@@ -121,8 +139,6 @@ describe("tradeStatus", () => {
         invoiceNo: 419,
         orderedQty: 6,
         registeredQty: 0,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: false,
       }),
     ).toBe("");
     expect(
@@ -131,21 +147,17 @@ describe("tradeStatus", () => {
         invoiceNo: 399,
         orderedQty: 5,
         registeredQty: 0,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: false,
       }),
     ).toBe("complete");
   });
 
-  it("does not leak invoice-level FedEx registration into unrelated product rows", () => {
+  it("does not leak invoice-level shipment registration into unrelated product rows", () => {
     expect(
       deriveTradeShipmentRegistrationStatus({
         status: "\u6b8b6",
         invoiceNo: 419,
         orderedQty: 6,
         registeredQty: 0,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: true,
       }),
     ).toBe("");
     expect(
@@ -154,10 +166,8 @@ describe("tradeStatus", () => {
         invoiceNo: 419,
         orderedQty: 6,
         registeredQty: 0,
-        fedexRegisteredQty: 0,
-        hasShipmentSignal: true,
       }),
-    ).toBe("complete");
+    ).toBe("\u767a\u9001\u767b\u9332\u672a\u5b8c\u4e86\uff08\u6b8b6\u53f0\uff09");
   });
 
   it("replaces sheet remaining count with site shipment remaining count", () => {
@@ -167,9 +177,6 @@ describe("tradeStatus", () => {
         invoiceNo: 404,
         orderedQty: 5,
         registeredQty: 4,
-        actualShippedQty: 4,
-        fedexRegisteredQty: 4,
-        hasShipmentSignal: true,
       }),
     ).toBe("\u6b8b1");
   });
@@ -181,7 +188,6 @@ describe("tradeStatus", () => {
         invoiceNo: 393,
         orderedQty: 6,
         registeredQty: 5,
-        hasShipmentSignal: true,
       }),
     ).toBe("\u6b8b1");
   });
@@ -193,7 +199,6 @@ describe("tradeStatus", () => {
         invoiceNo: 383,
         orderedQty: 10,
         registeredQty: 0,
-        hasShipmentSignal: true,
       }),
     ).toBe("complete");
     expect(
@@ -203,7 +208,6 @@ describe("tradeStatus", () => {
         paymentDate: "2025-06-01",
         orderedQty: 10,
         registeredQty: 0,
-        hasShipmentSignal: true,
       }),
     ).toBe("complete");
   });

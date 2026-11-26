@@ -490,7 +490,7 @@ export function RegistrationDialogs({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Truck className="h-5 w-5 text-blue-600" />
-              追跡番号を登録
+              {trackingDialogRow?.extra?.trackingNumber ? "追跡番号を編集" : "追跡番号を登録"}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
@@ -618,17 +618,14 @@ export function RegistrationDialogs({
             <Button
               type="button"
               onClick={handleSubmitTracking}
-              disabled={
-                upsertPurchaseExtraMutation.isPending ||
-                !trackingForm.trackingNumber.trim()
-              }
+              disabled={upsertPurchaseExtraMutation.isPending}
             >
               {upsertPurchaseExtraMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : (
                 <Truck className="mr-2 h-4 w-4" />
               )}
-              追跡番号を登録
+              保存
             </Button>
           </DialogFooter>
         </DialogContent>

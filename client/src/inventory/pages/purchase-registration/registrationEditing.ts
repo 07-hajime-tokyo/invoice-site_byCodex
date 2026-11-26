@@ -1,3 +1,4 @@
+import type { StockItemView } from "./viewTypes";
 import { purchaseRowInventoryId } from "./purchaseRowIdentity";
 import { actualProductTitle } from "./productTitles";
 import { getInventoryCategory } from "./productPresentation";
@@ -62,6 +63,7 @@ export function useRegistrationEditing(
     bulkTrackingForm,
     setBulkTrackingForm,
   } = bulkTracking;
+  const [deletingInventoryId, setDeletingInventoryId] = useState<number | null>(null);
   const [deletingRowId, setDeletingRowId] = useState<number | null>(null);
 
   const [trackingDialogRow, setTrackingDialogRow] =
@@ -267,9 +269,9 @@ export function useRegistrationEditing(
         if (shouldUpdateTracking) {
           await upsertPurchaseExtraMutation.mutateAsync({
             zaicoId: editingPurchaseRow.id,
-            shipDate: purchaseEditForm.shipDate || undefined,
-            trackingNumber: trackingNumber || undefined,
-            carrier: nextCarrier,
+            shipDate: trackingNumber ? purchaseEditForm.shipDate || null : null,
+            trackingNumber: trackingNumber || null,
+            carrier: trackingNumber ? nextCarrier ?? null : null,
             note: editingPurchaseRow.extra?.note ?? undefined,
             inventoryId,
             managementNo: cleanLegacyManagementNo(
@@ -388,23 +390,18 @@ export function useRegistrationEditing(
     const handleSubmitTracking = async () => {
       if (!trackingDialogRow || upsertPurchaseExtraMutation.isPending) return;
       const trackingNumber = trackingForm.trackingNumber.trim();
-      if (!trackingNumber) {
-        toast.error("追跡番号を入力してください");
-        return;
-      }
       try {
         await upsertPurchaseExtraMutation.mutateAsync({
           zaicoId: trackingDialogRow.id,
-          shipDate: trackingForm.shipDate || undefined,
-          trackingNumber,
-          carrier:
-            trackingForm.carrier === "auto" ? undefined : trackingForm.carrier,
+          shipDate: trackingNumber ? trackingForm.shipDate || null : null,
+          trackingNumber: trackingNumber || null,
+          carrier: trackingNumber && trackingForm.carrier !== "auto" ? trackingForm.carrier : null,
           note: trackingDialogRow.extra?.note ?? undefined,
           inventoryId: purchaseRowInventoryId(trackingDialogRow) ?? undefined,
           managementNo: getManagementNos(trackingDialogRow.purchase_items)[0],
           labelId: getItemLabels(trackingDialogRow.purchase_items)[0]?.labelId,
         });
-        toast.success("追跡番号を登録しました");
+        toast.success(trackingNumber ? "追跡番号を保存しました" : "追跡情報を解除しました");
         setTrackingDialogRow(null);
         await Promise.all([
           utils.inventory.zaico.getPurchasesWithCategoryPage.invalidate(),
@@ -415,11 +412,7 @@ export function useRegistrationEditing(
         void refetch();
         void refetchAllPurchaseRegistrations();
       } catch (error) {
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : "追跡番号の登録に失敗しました"
-        );
+        toast.error(error instanceof Error ? error.message : "追跡番号の保存に失敗しました");
       }
     };
 
@@ -485,6 +478,36 @@ export function useRegistrationEditing(
       }
     };
 
+    const handleDeleteStockItem = async (item: StockItemView) => {
+      if (deleteInventoryMutation.isPending) return;
+      const inventory = inventoryItems.find((inventory) => inventory.id === item.inventoryId);
+      const labelCount = inventory?.itemLabels?.length ?? 0;
+      const quantity = Number(inventory?.quantity ?? item.quantity);
+      const message = labelCount > 1 || quantity > 1
+        ? `${item.title} を削除しますか？\n同じ在庫に含まれる商品もまとめて削除されます（${Math.max(labelCount, quantity)}点）。\n削除済み商品に保存されます。`
+        : `${item.title} を削除しますか？\n削除済み商品に保存されます。`;
+      if (!window.confirm(message)) return;
+      setDeletingInventoryId(item.inventoryId);
+      try {
+        await deleteInventoryMutation.mutateAsync({ inventoryId: item.inventoryId });
+        toast.success(`${item.title} を削除済み商品に移動しました`);
+        await Promise.all([
+          utils.inventory.zaico.getPurchasesWithCategoryPage.invalidate(),
+          utils.inventory.zaico.getPurchasesWithCategory.invalidate(),
+          utils.inventory.zaico.getInventories.invalidate(),
+          utils.inventory.zaico.getInventoryById.invalidate(),
+          utils.inventory.orderManagement.getPurchaseRegistrationInvoices.invalidate(),
+          utils.inventory.deletedItems.list.invalidate(),
+          utils.inventory.restoreManagement.search.invalidate(),
+          utils.inventory.deliveryHistory.invalidate(),
+        ]);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "削除に失敗しました");
+      } finally {
+        setDeletingInventoryId(null);
+      }
+    };
+
     const handleDeletePurchaseRow = async (row: PurchaseRow) => {
       const inventoryId = purchaseRowInventoryId(row);
       if (!inventoryId) {
@@ -535,12 +558,14 @@ export function useRegistrationEditing(
       handleSubmitTracking,
       handleOpenBulkTrackingDialog,
       handleSubmitBulkTracking,
+      handleDeleteStockItem,
       handleDeletePurchaseRow,
     };
   }
 
   return {
     deletingRowId,
+    deletingInventoryId,
     trackingDialogRow,
     setTrackingDialogRow,
     editingPurchaseRow,

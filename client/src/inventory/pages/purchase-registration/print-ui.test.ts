@@ -15,7 +15,7 @@ type Rules = typeof import("./ProductQrCode") & typeof import("./LabelPrintStyle
 const original = loadPrintUiBaseline<Rules>();
 const current: Rules = { ...ProductQrCode, ...LabelPrintStyles, ...PrintableLabelSheet, ...LabelChecklists };
 const label = (patch: Partial<LabelView> = {}): LabelView => ({ key: "l1", labelId: "ABCDEFG", rawStatus: "stocked", status: "現在庫", title: "3DS LL ホワイト", printTitle: "3DSLL白", category: "3DS LL", legacyManagementNo: "405_相手_3DSLL", allocationLabel: "No.405", unitPrice: 100, supplier: { name: "Shop", url: "" }, purchaseDate: "2026-09-01", rowId: 1, itemId: 1, ...patch });
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string) => createHash("sha256").update(value.replace(/\r\n/g, "\n")).digest("hex");
 function snap(node: ReactNode) { const html = renderToStaticMarkup(node); return { hash: hash(html), pages: (html.match(/class="label-print-sheet"/g) ?? []).length, blanks: (html.match(/label-print-blank/g) ?? []).length, boxes: (html.match(/label-print-box/g) ?? []).length, text: html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() }; }
 afterEach(() => vi.unstubAllGlobals());
 

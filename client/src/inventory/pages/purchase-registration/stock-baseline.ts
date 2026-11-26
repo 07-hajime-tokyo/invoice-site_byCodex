@@ -1,4 +1,4 @@
-/** Test-only original declarations from 608f1ea. Normal tests do not use Git. */
+/** Stock grouping and table behavior include production fixes through 0097559. Test-only original declarations from 608f1ea. Normal tests do not use Git. */
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { cleanLegacyManagementNo, parsePurchaseEtc as parseEtc } from "@shared/purchaseMetadata";
@@ -21,7 +21,7 @@ export const stockBaselineNames = [
   "buildForecastSummary", "unique", "productKey", "hasAnyProductText", "displayProductTitle", "actualProductTitle",
   "buildStockItemViewsFromInventories", "buildZeroStockPurchaseItemViewsFromRows", "buildStockItemGroups",
   "isInventoryDeleted", "buildActiveInventoryMap", "zeroStockPurchaseStatusForItem",
-  "normalizeStockProposalTitle", "stockProposalModelName", "STOCK_PROPOSAL_EXCLUDED_MANAGEMENT_PREFIXES", "STOCK_PROPOSAL_ACCESSORY_KEYWORDS", "STOCK_BODY_KEYWORDS",
+  "normalizeStockProposalTitleForGrouping", "stockProposalProductKey", "normalizeStockProposalTitle", "stockProposalModelName", "STOCK_PROPOSAL_EXCLUDED_MANAGEMENT_PREFIXES", "STOCK_PROPOSAL_ACCESSORY_KEYWORDS", "STOCK_BODY_KEYWORDS",
   "isExcludedStockProposalManagementNo", "isUnfinishedInvoiceManagementNo", "isStockProposalAccessory", "isFulfillmentStockItem", "isStockWaitingPurchaseRow",
   "addStockProposalPrice", "appendStockProposalDetail", "getOrCreateStockProposalProduct", "buildStockProposalGroups",
   "proposalAveragePrice", "stockProposalPriceLabel", "stockProposalManagementLabel",

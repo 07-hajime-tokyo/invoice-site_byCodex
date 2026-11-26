@@ -381,3 +381,13 @@ receiptAck.ts（受領確認）、ReceiptAckCell.tsx、exportCsv.ts、types.ts�
 ## tests/regression/ — DB再現リグレッション
 
 `node scripts/test-local-regression.mjs` で実行する、ローカルDBダンプを使った実データ検証（trade.test.ts ほか、計236件）。
+
+## 本番改修との統合で追加した担当ファイル
+
+| ファイル | 役割 |
+| --- | --- |
+| shared/tradePartnerCurrency.ts | 取引先名の通貨判定と旧取引の例外 |
+| client/src/inventory/pages/purchase-registration/inventoryLabelGroups.ts | 在庫ラベルの区分、数量、仕入金額の集計 |
+| server/inventory/inboundAccounting.ts | 入庫可能数量の検査とトランザクション内の在庫・履歴の記録 |
+| server/inventory/deliveryHistoryRestore.ts | 復元した在庫に対応する出庫履歴の再表示 |
+| client/src/inventory/pages/purchaseRegistrationStockProposal.ts | 在庫提案で使用する商品名と集計キーの正規化 |

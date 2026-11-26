@@ -36,7 +36,7 @@ const group = (patch: Partial<StockProposalGroup> = {}): StockProposalGroup => (
 const inventory = (patch: Partial<InventoryItem> = {}): InventoryItem => ({ id: 1, title: "3DS LL ホワイト", quantity: "2", unit_price: 100, etc: "在庫001_3DSLL", supplierName: "Shop", supplierUrl: "https://example.test", last_purchase_date: "2026-09-01", ...patch });
 const waiting: PurchaseRow = { id: 20, status: "ordered", purchase_items: [{ id: 20, inventory_id: 20, title: "3DS LL ブラック", quantity: "3", currentInventoryQuantity: 0, unit_price: 200, etc: "在庫002_3DSLL" }] };
 const noop = () => {};
-const panelExtras = { invoiceOptions: [], categoryOptions: ["ゲーム機", "付属品"], onOpenCategoryDialog: noop };
+const panelExtras = { onDelete: noop, deletingInventoryId: null, invoiceOptions: [], categoryOptions: ["ゲーム機", "付属品"], onOpenCategoryDialog: noop };
 type Element = ReactElement<Record<string, any>>;
 function elements(node: ReactNode): Element[] { if (Array.isArray(node)) return node.flatMap(elements); if (!isValidElement<Record<string, any>>(node)) return []; return [node, ...elements(node.props.children)]; }
 function text(node: ReactNode): string { if (Array.isArray(node)) return node.map(text).join(""); if (isValidElement<Record<string, any>>(node)) return text(node.props.children); return typeof node === "string" || typeof node === "number" ? String(node) : ""; }

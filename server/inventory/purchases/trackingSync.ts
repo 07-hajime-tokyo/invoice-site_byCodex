@@ -1,5 +1,5 @@
-import { getDb } from "../../db";
 import {
+  getDb,
   getLocalPurchases,
   type LocalPurchaseWithLabels as LocalPurchaseRow,
 } from "../db";
@@ -61,8 +61,8 @@ export async function syncLocalPurchaseTrackingFromExtra(
 ) {
   const db = await getDb();
   if (!db) return { updatedCount: 0, targetIds: [] as number[] };
-  const { localPurchases: lpTbl } = await import("../../../drizzle/schema");
-  const { eq } = await import("drizzle-orm");
+  const { localPurchases: lpTbl, purchaseExtras } = await import("../../../drizzle/schema");
+  const { eq, inArray } = await import("drizzle-orm");
   const trackingNumberWasProvided = hasOwnPurchaseTrackingField(
     input,
     "trackingNumber"
@@ -85,6 +85,18 @@ export async function syncLocalPurchaseTrackingFromExtra(
   const uniqueTargets = Array.from(
     new Map(targets.map(row => [row.id, row])).values()
   );
+
+  if (trackingNumberWasProvided && !hasTrackingNumber && uniqueTargets.length > 0) {
+    // Clear legacy fallback values too, so a later read cannot restore the cancelled tracking.
+    const extraIds = Array.from(new Set([
+      input.zaicoId,
+      input.inventoryId,
+      ...uniqueTargets.flatMap((purchase) => [purchase.id, purchase.zaicoId, purchase.localInventoryId]),
+    ].filter((id): id is number => typeof id === "number" && id > 0)));
+    await db.update(purchaseExtras)
+      .set({ shipDate: null, trackingNumber: null, carrier: null })
+      .where(inArray(purchaseExtras.zaicoId, extraIds));
+  }
 
   for (const purchase of uniqueTargets) {
     const updateData: Partial<typeof lpTbl.$inferInsert> = {

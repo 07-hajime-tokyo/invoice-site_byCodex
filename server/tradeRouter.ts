@@ -1,3 +1,4 @@
+import { knownPartnerCurrency } from "@shared/tradePartnerCurrency";
 import { google } from "googleapis";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -10,9 +11,10 @@ import {
   isClosedTradeYear,
   isTradeIncompleteForList,
   isTradeStatusComplete,
+  isTradeShipmentConfirmed,
+  TRADE_SHIPMENT_CONFIRMATION_MEMO_KEY,
 } from "@shared/tradeStatus";
-import { invoiceNoFromDeliveryNo, invoiceNoFromManagementNo, normalizeAssignedInvoiceNo } from "@shared/invoiceKey";
-import { tradeRecords, shipments, shipmentItems, fedexShipments } from "../drizzle/schema";
+import { tradeRecords, shipments, shipmentItems } from "../drizzle/schema";
 import { eq, desc, asc, or, like, and, sql, isNotNull, inArray } from "drizzle-orm";
 
 const SPREADSHEET_ID = "1yOBlT5PbKGQOILcd0LUqo0_Ql_27g6MbQLb-g5cHVyw";
@@ -96,24 +98,7 @@ function normalizeTradeCurrency(value: string | null | undefined) {
 }
 
 function inferTradeCurrencyForPartner(partner: string | null | undefined, fallback: string | null | undefined) {
-  const text = String(partner ?? "").trim().toLowerCase();
-  if (
-    text.includes("ルカ") ||
-    text.includes("luca") ||
-    text.includes("サイモン") ||
-    text.includes("simon") ||
-    text.includes("hennes kamusien") ||
-    text.includes("マキシム") ||
-    text.includes("maxim") ||
-    text.includes("ネレ") ||
-    text.includes("nele")
-  ) {
-    return "ユーロ" as const;
-  }
-  if (text.includes("サミー") || text.includes("samee") || text.includes("デボン") || text.includes("devon")) {
-    return "ドル" as const;
-  }
-  return normalizeTradeCurrency(fallback) === "USD" ? "ドル" as const : "ユーロ" as const;
+  return knownPartnerCurrency(partner, "stored") ?? (normalizeTradeCurrency(fallback) === "USD" ? "ドル" : "ユーロ");
 }
 
 function selectTradeRate(currency: string | null | undefined, eurRate: number | null | undefined, usdRate: number | null | undefined) {
@@ -486,14 +471,6 @@ type TradeRow = typeof tradeRecords.$inferSelect;
 type ShipmentRow = typeof shipments.$inferSelect;
 type ShipmentItemRow = typeof shipmentItems.$inferSelect;
 type RouterDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
-type ParsedFedexShipmentItem = {
-  productNameJa: string;
-  productNameEn: string;
-  quantity: number;
-  invoiceNo: string | null;
-  managementNo: string | null;
-};
-type FedexAllocationItem = ParsedFedexShipmentItem & { deliveryNo: string };
 
 export function toNumber(value: unknown): number {
   const n = Number(value ?? 0);
@@ -514,97 +491,6 @@ export function getShipmentAllocationGroupKey(shipment: Pick<ShipmentRow, "id" |
   return trackingNumber ? `tracking:${trackingNumber}` : `shipment:${shipment.id}`;
 }
 
-function getDeliveryInvoiceNo(value: string | null | undefined): string | null {
-  return invoiceNoFromDeliveryNo(value);
-}
-
-function getFedexItemInvoiceNo(row: Record<string, unknown>): string | null {
-  return (
-    normalizeAssignedInvoiceNo(row.invoiceNo as string | null | undefined) ??
-    normalizeAssignedInvoiceNo(row.assignedInvoiceNo as string | null | undefined) ??
-    invoiceNoFromManagementNo(row.managementNo as string | null | undefined) ??
-    invoiceNoFromManagementNo(row.legacyManagementNo as string | null | undefined)
-  );
-}
-
-function parseFedexShipmentItems(value: string | null | undefined): ParsedFedexShipmentItem[] {
-  try {
-    const parsed = JSON.parse(value ?? "[]") as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((item) => {
-        if (!item || typeof item !== "object") return null;
-        const row = item as Record<string, unknown>;
-        const productNameJa = String(row.productNameJa ?? row.title ?? row.productNameEn ?? "").trim();
-        const productNameEn = String(row.productNameEn ?? productNameJa).trim();
-        const quantity = toNumber(row.quantity);
-        if (!productNameJa || quantity <= 0) return null;
-        return {
-          productNameJa,
-          productNameEn,
-          quantity,
-          invoiceNo: getFedexItemInvoiceNo(row),
-          managementNo: String(row.managementNo ?? row.legacyManagementNo ?? "").trim() || null,
-        };
-      })
-      .filter((item): item is ParsedFedexShipmentItem => item !== null);
-  } catch {
-    return [];
-  }
-}
-
-function addTradeQuantity(map: Map<number, number>, tradeId: number, quantity: number) {
-  if (!Number.isFinite(tradeId) || tradeId <= 0 || quantity <= 0) return;
-  map.set(tradeId, (map.get(tradeId) ?? 0) + quantity);
-}
-
-function allocateFedexItemsToTradeRows(
-  invoiceTrades: TradeRow[],
-  shipmentItems: FedexAllocationItem[],
-): Map<number, number> {
-  const allocated = new Map<number, number>();
-  const remainingByTradeId = new Map<number, number>();
-  const csvProducts = invoiceTrades
-    .map((trade) => ({
-      tradeId: Number(trade.id),
-      name: String(trade.productName ?? "").trim(),
-      qty: toNumber(trade.quantity),
-    }))
-    .filter((trade) => trade.tradeId > 0 && trade.name);
-
-  for (const trade of csvProducts) {
-    remainingByTradeId.set(trade.tradeId, trade.qty);
-  }
-
-  for (const item of shipmentItems) {
-    const shippedName = item.productNameJa || item.productNameEn;
-    const shippedNameKey = normalizeLooseText(shippedName);
-    let candidates = csvProducts.filter((product) => normalizeLooseText(product.name) === shippedNameKey);
-    if (candidates.length === 0) {
-      const suggestion = suggestCsvProduct(
-        shippedName,
-        `${item.deliveryNo} ${item.managementNo ?? ""}`,
-        csvProducts.map((product) => ({ name: product.name, qty: product.qty })),
-      );
-      if (!suggestion) continue;
-      candidates = csvProducts.filter((product) => product.name === suggestion.name);
-    }
-
-    const chosen =
-      candidates.find((product) => (remainingByTradeId.get(product.tradeId) ?? 0) >= item.quantity) ??
-      candidates.find((product) => (remainingByTradeId.get(product.tradeId) ?? 0) > 0) ??
-      candidates[0];
-    if (!chosen) continue;
-
-    addTradeQuantity(allocated, chosen.tradeId, item.quantity);
-    remainingByTradeId.set(
-      chosen.tradeId,
-      Math.max(0, (remainingByTradeId.get(chosen.tradeId) ?? 0) - item.quantity),
-    );
-  }
-
-  return allocated;
-}
 
 function allocateQtyToTrades(
   trades: TradeRow[],
@@ -636,143 +522,48 @@ function allocateQtyToTrades(
   return result;
 }
 
-type TradeShipmentRegistrationProgress = {
-  shippedQtyByTradeId: Map<number, number>;
-  fedexRegisteredQtyByTradeId: Map<number, number>;
-  registeredQtyByTradeId: Map<number, number>;
-  invoiceNosWithShipmentSignal: Set<string>;
-};
-
 async function getTradeShipmentRegistrationProgress(
   db: RouterDb,
   rows: TradeRow[],
-): Promise<TradeShipmentRegistrationProgress> {
-  const invoiceNos = Array.from(
-    new Set(
-      rows
-        .map((row) => Number(row.no ?? 0))
-        .filter((invoiceNo) => Number.isFinite(invoiceNo) && invoiceNo > 399),
-    ),
-  );
+): Promise<Map<number, number>> {
+  const tradeIds = rows
+    .filter((row) => (row.no ?? 0) > 399 && !isClosedTradeYear(row.paymentDate))
+    .map((row) => row.id);
+  if (tradeIds.length === 0) return new Map();
 
-  if (invoiceNos.length === 0) {
-    return {
-      shippedQtyByTradeId: new Map(),
-      fedexRegisteredQtyByTradeId: new Map(),
-      registeredQtyByTradeId: new Map(),
-      invoiceNosWithShipmentSignal: new Set(),
-    };
-  }
-  const invoiceNoSet = new Set(invoiceNos.map((invoiceNo) => String(invoiceNo)));
-  const fedexShipmentConditions = invoiceNos.flatMap((invoiceNo) => {
-    const key = String(invoiceNo);
-    return [
-      eq(fedexShipments.deliveryNo, key),
-      like(fedexShipments.deliveryNo, `${key}_%`),
-      like(fedexShipments.deliveryNo, `${key}-%`),
-      like(fedexShipments.itemsJson, `%\"invoiceNo\":\"${key}\"%`),
-      like(fedexShipments.itemsJson, `%\"assignedInvoiceNo\":\"${key}\"%`),
-    ];
-  });
+  // Only product lines explicitly selected in the trade page's shipment dialog count.
+  const totals = await db
+    .select({
+      tradeId: tradeRecords.id,
+      quantity: sql<string>`SUM(${shipmentItems.quantity})`,
+    })
+    .from(shipmentItems)
+    .innerJoin(shipments, eq(shipments.id, shipmentItems.shipmentId))
+    .innerJoin(tradeRecords, and(
+      eq(tradeRecords.id, shipmentItems.tradeRecordId),
+      eq(tradeRecords.no, shipmentItems.invoiceNo),
+    ))
+    .where(inArray(tradeRecords.id, tradeIds))
+    .groupBy(tradeRecords.id);
 
-  const [allTrades, allItems, allFedexRows] = await Promise.all([
-    db
-      .select()
-      .from(tradeRecords)
-      .where(inArray(tradeRecords.no, invoiceNos))
-      .orderBy(asc(tradeRecords.id)),
-    db
-      .select()
-      .from(shipmentItems)
-      .where(inArray(shipmentItems.invoiceNo, invoiceNos)),
-    db
-      .select()
-      .from(fedexShipments)
-      .where(or(...fedexShipmentConditions))
-      .orderBy(asc(fedexShipments.id)),
-  ]);
-
-  const tradesByInvoiceNo = new Map<string, TradeRow[]>();
-  for (const trade of allTrades) {
-    const invoiceNo = String(trade.no ?? "");
-    if (!invoiceNo) continue;
-    const trades = tradesByInvoiceNo.get(invoiceNo) ?? [];
-    trades.push(trade);
-    tradesByInvoiceNo.set(invoiceNo, trades);
-  }
-
-  const shipmentItemQtyByTradeId = new Map<number, number>();
-  const invoiceNosWithShipmentSignal = new Set<string>();
-
-  for (const item of allItems) {
-    let tradeId = getShipmentTradeRecordId(item);
-    if (!tradeId) continue;
-    addTradeQuantity(shipmentItemQtyByTradeId, tradeId, item.quantity);
-    invoiceNosWithShipmentSignal.add(String(item.invoiceNo));
-  }
-
-  const fedexItemsByInvoiceNo = new Map<string, FedexAllocationItem[]>();
-  for (const shipment of allFedexRows) {
-    const deliveryInvoiceNo = getDeliveryInvoiceNo(shipment.deliveryNo);
-    for (const item of parseFedexShipmentItems(shipment.itemsJson)) {
-      const invoiceNo = item.invoiceNo ?? deliveryInvoiceNo;
-      if (!invoiceNo || !invoiceNoSet.has(invoiceNo)) continue;
-      const items = fedexItemsByInvoiceNo.get(invoiceNo) ?? [];
-      items.push({ ...item, deliveryNo: shipment.deliveryNo });
-      fedexItemsByInvoiceNo.set(invoiceNo, items);
-      invoiceNosWithShipmentSignal.add(invoiceNo);
-    }
-  }
-
-  const fedexQtyByTradeId = new Map<number, number>();
-  for (const [invoiceNo, shipmentItems] of fedexItemsByInvoiceNo) {
-    const invoiceTrades = tradesByInvoiceNo.get(invoiceNo) ?? [];
-    const allocated = allocateFedexItemsToTradeRows(invoiceTrades, shipmentItems);
-    for (const [tradeId, quantity] of allocated) {
-      addTradeQuantity(fedexQtyByTradeId, tradeId, quantity);
-    }
-  }
-
-  const registeredQtyByTradeId = new Map<number, number>();
-  const tradeIds = new Set<number>([
-    ...Array.from(shipmentItemQtyByTradeId.keys()),
-    ...Array.from(fedexQtyByTradeId.keys()),
-  ]);
-  for (const tradeId of tradeIds) {
-    registeredQtyByTradeId.set(
-      tradeId,
-      Math.max(shipmentItemQtyByTradeId.get(tradeId) ?? 0, fedexQtyByTradeId.get(tradeId) ?? 0),
-    );
-  }
-
-  return {
-    shippedQtyByTradeId: shipmentItemQtyByTradeId,
-    fedexRegisteredQtyByTradeId: fedexQtyByTradeId,
-    registeredQtyByTradeId,
-    invoiceNosWithShipmentSignal,
-  };
+  return new Map(totals.map(({ tradeId, quantity }) => [tradeId, toNumber(quantity)]));
 }
 
 function applyTradeShipmentRegistrationStatuses<T extends TradeRow>(
   rows: T[],
-  progress: TradeShipmentRegistrationProgress,
+  registeredQtyByTradeId: ReadonlyMap<number, number>,
+  shipmentConfirmations: Map<string, string>,
 ) {
   return rows.map((row): T => {
     const invoiceNo = row.no == null ? null : Number(row.no);
     const tradeId = Number(row.id);
-    const shipmentQty = progress.shippedQtyByTradeId.get(tradeId) ?? 0;
-    const fedexQty = progress.fedexRegisteredQtyByTradeId.get(tradeId) ?? 0;
-    const hasActualShipmentQty =
-      progress.shippedQtyByTradeId.has(tradeId) || progress.fedexRegisteredQtyByTradeId.has(tradeId);
     const status = deriveTradeShipmentRegistrationStatus({
       status: row.status,
       invoiceNo,
       paymentDate: row.paymentDate,
       orderedQty: toNumber(row.quantity),
-      registeredQty: progress.registeredQtyByTradeId.get(tradeId) ?? 0,
-      actualShippedQty: hasActualShipmentQty ? Math.max(shipmentQty, fedexQty) : undefined,
-      fedexRegisteredQty: fedexQty,
-      hasShipmentSignal: invoiceNo !== null && progress.invoiceNosWithShipmentSignal.has(String(invoiceNo)),
+      registeredQty: registeredQtyByTradeId.get(tradeId) ?? 0,
+      shipmentConfirmed: isTradeShipmentConfirmed(row, shipmentConfirmations.get(`trade:${tradeId}`)),
     });
     return status === (row.status ?? "") ? row : { ...row, status };
   });
@@ -1196,10 +987,15 @@ export const tradeRouter = router({
           : await db.select().from(tradeRecords).orderBy(orderExpr);
         const baseRows = await applyDisplayedEuroRateRepairs(db, baseRowsFromDb);
         const rowsWithManualCompleteStatus = applyManualCompleteTradeStatuses(baseRows, manualCompleteSet);
+        const shipmentConfirmations = new Map(
+          invoiceMemos.filter(memo => memo.colorKey === TRADE_SHIPMENT_CONFIRMATION_MEMO_KEY)
+            .map(memo => [memo.invoiceKey, memo.memo]),
+        );
         const shipmentRegistrationProgress = await getTradeShipmentRegistrationProgress(db, rowsWithManualCompleteStatus);
         const rowsWithShipmentRegistrationStatus = applyTradeShipmentRegistrationStatuses(
           rowsWithManualCompleteStatus,
           shipmentRegistrationProgress,
+          shipmentConfirmations,
         );
         const rowsWithComputedStatus = applyClosedTradeYearStatuses(rowsWithShipmentRegistrationStatus);
         const statusFilter = input.status.trim().toLowerCase();

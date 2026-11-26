@@ -1,3 +1,4 @@
+import { restoreDeliveryItemsForInventory } from "./deliveryHistoryRestore";
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
 import {
@@ -64,8 +65,10 @@ export const deletedItemsRouter = router({
         const record = records.find(r => r.id === input.id);
         if (!record) throw new Error("削除済み商品が見つかりません");
         const snapshot = JSON.parse(record.snapshotJson);
+        const existingInventory = await getLocalInventoryByZaicoIdOrId(record.zaicoId);
         await upsertLocalInventory({
-          zaicoId: record.zaicoId ?? null,
+          id: existingInventory?.id,
+          zaicoId: existingInventory ? existingInventory.zaicoId : record.zaicoId ?? null,
           title: String(snapshot.title ?? record.title),
           quantity: Math.round(parseFloat(String(snapshot.quantity ?? record.quantity ?? "0")) || 0),
           unit: snapshot.unit ?? record.unit ?? "個",
@@ -77,6 +80,7 @@ export const deletedItemsRouter = router({
           supplierName: null,
           isDeleted: 0,
         });
+        await restoreDeliveryItemsForInventory([record.zaicoId, existingInventory?.id, existingInventory?.zaicoId]);
         await removeDeletedInventory(input.id);
         return { success: true };
         const token = resolveOperatorToken(input.operatorKey);

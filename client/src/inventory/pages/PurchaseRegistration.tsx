@@ -1,7 +1,8 @@
+import { groupInventoryLabels } from "./purchase-registration/inventoryLabelGroups";
 import { useBulkTrackingForm, useRegistrationEditing } from "./purchase-registration/registrationEditing";
 import { RegistrationDialogs } from "./purchase-registration/RegistrationDialogs";
 import { ScanPanel } from "./purchase-registration/InboundScan";
-import { INVENTORY_LABEL_GROUP_KEY, groupKeyFromLabel, buildShippingItemsFromLabels } from "./purchase-registration/shippingRules";
+import { groupKeyFromLabel, buildShippingItemsFromLabels } from "./purchase-registration/shippingRules";
 import { ShippingPanel, ReturnPanel } from "./purchase-registration/ShippingPanels";
 export { OutboundBoxIssuer } from "./purchase-registration/OutboundBoxes";
 import { loadLabelStartPosition, saveLabelStartPosition, LABEL_SCOPE_FROM_KEY, ISO_DATE_PATTERN, loadLabelScopeFrom } from "./purchase-registration/labelPrintSettings";
@@ -27,7 +28,6 @@ import { buildInventoryLabelViews } from "./purchase-registration/inventoryLabel
 import {
   OTHER_INVOICE_KEY,
   EBAY_GROUP_KEY,
-  EBAY_GROUP_LABEL,
   parseInvoiceFromManagementNo,
   isEbayManagementNo,
   getInvoiceInfo,
@@ -287,50 +287,10 @@ export default function PurchaseRegistration() {
     () => buildClosedInvoiceInventoryLabelViews(countableRows, purchaseRegistrationInvoices),
     [countableRows, purchaseRegistrationInvoices],
   );
-  const ebayInventoryLabels = useMemo(
-    () => mergeLabelViewsById(inventoryLabels, closedInvoiceInventoryLabels).filter((label) => isEbayManagementNo(label.legacyManagementNo)),
-    [closedInvoiceInventoryLabels, inventoryLabels],
+  const { ebayInventoryLabelGroup, inventoryLabelGroup } = useMemo(
+    () => groupInventoryLabels(inventoryLabels, closedInvoiceInventoryLabels),
+    [inventoryLabels, closedInvoiceInventoryLabels],
   );
-  const regularInventoryLabels = useMemo(
-    () => mergeLabelViewsById(inventoryLabels, closedInvoiceInventoryLabels).filter((label) => !isEbayManagementNo(label.legacyManagementNo)),
-    [closedInvoiceInventoryLabels, inventoryLabels],
-  );
-  const ebayInventoryLabelGroup = useMemo<AllocationGroup | null>(() => {
-    if (ebayInventoryLabels.length === 0) return null;
-    return {
-      key: EBAY_GROUP_KEY,
-      label: EBAY_GROUP_LABEL,
-      partner: EBAY_GROUP_LABEL,
-      rows: [],
-      products: [],
-      labels: ebayInventoryLabels,
-      required: ebayInventoryLabels.length,
-      secured: ebayInventoryLabels.length,
-      waiting: 0,
-      purchaseTotal: ebayInventoryLabels.reduce((total, label) => total + label.unitPrice, 0),
-      invoiceOrderQty: ebayInventoryLabels.length,
-      invoiceDeliveredQty: 0,
-      invoiceRemainingQty: ebayInventoryLabels.length,
-    };
-  }, [ebayInventoryLabels]);
-  const inventoryLabelGroup = useMemo<AllocationGroup | null>(() => {
-    if (regularInventoryLabels.length === 0) return null;
-    return {
-      key: INVENTORY_LABEL_GROUP_KEY,
-      label: "在庫一覧",
-      partner: "在庫",
-      rows: [],
-      products: [],
-      labels: regularInventoryLabels,
-      required: regularInventoryLabels.length,
-      secured: regularInventoryLabels.length,
-      waiting: 0,
-      purchaseTotal: regularInventoryLabels.reduce((total, label) => total + label.unitPrice, 0),
-      invoiceOrderQty: regularInventoryLabels.length,
-      invoiceDeliveredQty: 0,
-      invoiceRemainingQty: regularInventoryLabels.length,
-    };
-  }, [regularInventoryLabels]);
   const labelPrintGroups = useMemo(
     () =>
       mergeAllocationGroupsByKey([
@@ -613,6 +573,7 @@ export default function PurchaseRegistration() {
     handleOpenPurchaseEditDialog,
     handleOpenStockEditDialog,
     handleOpenBulkTrackingDialog,
+    handleDeleteStockItem,
     handleDeletePurchaseRow,
   } = editActions;
 
@@ -967,6 +928,8 @@ export default function PurchaseRegistration() {
                   categoryOptions={categoryOptions}
                   onOpenCategoryDialog={() => setShowStockCategoryDialog(true)}
                   onOpenEdit={handleOpenStockEditDialog}
+                  onDelete={handleDeleteStockItem}
+                  deletingInventoryId={editing.deletingInventoryId}
                 />
               </TabsContent>
               <TabsContent value="shipping">

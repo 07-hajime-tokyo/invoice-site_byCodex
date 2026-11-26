@@ -1,3 +1,4 @@
+import { HIDDEN_TRADE_PARTNER, knownPartnerCurrency } from "@shared/tradePartnerCurrency";
 // AddTradeDialog から抽出した型・定数・純粋関数（逐語移動）
 
 export interface FormState {
@@ -59,23 +60,12 @@ export function createInitialForm(): FormState {
 }
 
 export function getCurrencyForPartner(partner: string): FormState["currency"] {
-  const normalized = partner.trim().toLowerCase();
-  if (
-    normalized.includes("ルカ") ||
-    normalized.includes("luca") ||
-    normalized.includes("サイモン") ||
-    normalized.includes("simon") ||
-    normalized.includes("マキシム") ||
-    normalized.includes("maxim") ||
-    normalized.includes("ネレ") ||
-    normalized.includes("nele")
-  ) return "ユーロ";
-  return "ドル";
+  return knownPartnerCurrency(partner, "form") ?? "ドル";
 }
 
 export function isHiddenTradePartner(name: string | null | undefined) {
   const normalized = String(name ?? "").normalize("NFKC").trim().toLowerCase();
-  return normalized === "hennes kamusien";
+  return normalized === HIDDEN_TRADE_PARTNER;
 }
 
 // 取引相手名の英語→日本語マッピング

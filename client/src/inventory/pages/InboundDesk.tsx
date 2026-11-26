@@ -194,7 +194,7 @@ export default function InboundDesk() {
     return () => window.removeEventListener("afterprint", clear);
   }, []);
 
-  if (snapshotQuery.isLoading || summaryQuery.isLoading) {
+  if (snapshotQuery.isLoading) {
     return (
       <div className="flex min-h-[320px] items-center justify-center">
         <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" />
@@ -338,6 +338,12 @@ export default function InboundDesk() {
         pendingCount={pendingLabels.length}
         recentCount={snapshotQuery.data?.recent.length ?? 0}
       />
+
+      {summaryQuery.isLoading ? (
+        <div className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
+          取引別の集計を読み込んでいます。荷受けデータは先に利用できます。
+        </div>
+      ) : null}
 
       {snapshotQuery.error || summaryQuery.error ? (
         <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">

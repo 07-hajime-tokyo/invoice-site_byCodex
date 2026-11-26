@@ -1,3 +1,4 @@
+import type { AppDatabase } from "../_core/database";
 export type { InspectionOutcome } from "@shared/inboundDesk";
 export { inboundInvoiceAllocation as invoiceAllocation } from "@shared/inboundDesk";
 import { TRPCError } from "@trpc/server";
@@ -7,7 +8,7 @@ import {
   localPurchases,
   workLogs,
 } from "../../drizzle/schema";
-import { getDb, getLocalPurchaseById, updateLocalPurchaseStatus } from "./db";
+import { getDb, updateLocalPurchaseStatus } from "./db";
 
 export function normalizeStatus(value: unknown): string {
   return String(value ?? "")
@@ -50,15 +51,25 @@ export async function requireDb() {
   return db;
 }
 
+export type InboundExecutor = Pick<AppDatabase, "select" | "insert" | "update">;
+
+export async function loadCountedLabelIds(db: InboundExecutor) {
+  const logs = await db.select({ sourceId: workLogs.sourceId }).from(workLogs)
+    .where(eq(workLogs.sourceType, "purchase-label"));
+  return new Set(logs.flatMap(log => splitSourceIds(log.sourceId)));
+}
+
 export async function findPurchaseForLabel(
-  label: typeof inventoryItemLabels.$inferSelect
+  label: typeof inventoryItemLabels.$inferSelect,
+  executor?: InboundExecutor,
 ) {
+  const db = executor ?? await requireDb();
   if (label.purchaseId) {
-    const purchase = await getLocalPurchaseById(label.purchaseId);
+    const [purchase] = await db.select().from(localPurchases)
+      .where(eq(localPurchases.id, label.purchaseId)).limit(1);
     if (purchase) return purchase;
   }
   if (!label.localInventoryId) return null;
-  const db = await requireDb();
   const purchases = await db
     .select()
     .from(localPurchases)
@@ -76,13 +87,8 @@ export async function findPurchaseForLabel(
 export async function labelWasAlreadyCounted(
   labelId: string
 ): Promise<boolean> {
-  const db = await requireDb();
-  const logs = await db
-    .select({ sourceId: workLogs.sourceId })
-    .from(workLogs)
-    .where(eq(workLogs.sourceType, "purchase-label"));
-  const normalized = labelId.trim().toUpperCase();
-  return logs.some(log => splitSourceIds(log.sourceId).includes(normalized));
+  const counted = await loadCountedLabelIds(await requireDb());
+  return counted.has(labelId.trim().toUpperCase());
 }
 
 export async function markPurchaseReceivedIfComplete(

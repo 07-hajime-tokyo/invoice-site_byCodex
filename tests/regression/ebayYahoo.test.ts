@@ -77,6 +77,18 @@ describe("zaico.getOperators", () => {
 });
 
 describe("zaico.getInventories", () => {
+  it("在庫一覧を同時に開いても同じ商品のラベルを重複発行しない", async () => {
+    const [first, second] = await Promise.all([
+      api.client.inventory.zaico.getInventories.query(),
+      api.client.inventory.zaico.getInventories.query(),
+    ]);
+    for (const inventory of first) {
+      const ids = inventory.itemLabels.map(label => label.labelId).sort();
+      expect(ids).toHaveLength(Math.max(1, Number(inventory.quantity)));
+      expect(second.find(row => row.id === inventory.id)?.itemLabels.map(label => label.labelId).sort()).toEqual(ids);
+    }
+  });
+
   it("ローカルDBの在庫を整形して返し、在庫0でもラベルを1枚確保する", async () => {
     const inventories = await api.client.inventory.zaico.getInventories.query();
     expect(inventories).toHaveLength(7);

@@ -57,7 +57,7 @@
 
 | No | 症状・内容 | 場所（ファイル名） | 出典doc | 想定影響 |
 |---|---|---|---|---|
-| D-1 | 通貨判定が3実装で不一致: `getCurrencyForPartner` Add版（デフォルト"ドル"）/ Edit版（サミー/デボン→"ドル"、該当なし→null）/ server `inferTradeCurrencyForPartner`（hennes kamusien もEUR判定）。判定集合・デフォルトすべて相違 | addTradeModel.ts / editTradeModel.ts / server/tradeRouter.ts | trade | 画面と保存値の通貨不一致 |
+| D-1 | 対応済み。取引先の通貨判定を共有化。未登録先の新規・編集時の初期値と過去取引の保存時例外は維持。 | shared/tradePartnerCurrency.ts | trade | 共通ルールと用途別の挙動をテスト |
 | D-2 | `trade.getFilterOptions` の返却契約: DB未接続時は `months` なし、接続時はあり（呼び出し側は optional 扱いで実害なし） | server/tradeRouter.ts | trade | 契約の非一貫性 |
 | D-3 | `trade.listFromDb` はページングをアプリ側 slice で実施（page/pageSize はSQLに反映されず毎回全件取得） | server/tradeRouter.ts | trade | データ増で性能劣化 |
 | D-4 | `trade.updateRecord` はシート書き戻し無効時でも `no === null` の場合 `{ success: true, updatedRow: null }` を返しDBを更新しない（インボイスNoが数値でない行は編集不可） | server/tradeRouter.ts | trade | 成功応答だが未保存 |

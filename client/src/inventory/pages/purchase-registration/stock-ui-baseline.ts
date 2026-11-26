@@ -1,4 +1,4 @@
-/** Test-only actual b04b91d screen declarations. Tests require no Git history. */
+/** Stock grouping and table behavior include production fixes through 0097559. Test-only actual b04b91d screen declarations. Tests require no Git history. */
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as React from "react";
@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
-import { Boxes, ChevronDown, PackageCheck, Pencil, Tag } from "lucide-react";
+import { Boxes, ChevronDown, PackageCheck, Pencil, Tag, Loader2, Trash2 } from "lucide-react";
 import { normalizeExternalUrl } from "@/inventory/lib/supplier";
 import { formatCurrency, formatDate } from "./format";
 import { proposalAveragePrice, stockProposalPriceLabel, stockProposalManagementLabel } from "./stockProposalDisplay";
@@ -31,6 +31,6 @@ export function loadStockUiBaseline<T>(): T {
   });
   if (nodes.length !== stockUiBaselineNames.length) throw new Error("Missing stock UI baseline declaration");
   const code = ts.transpileModule(nodes.map(n => n.getText(tree)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React } }).outputText;
-  const deps = { React, Fragment, useState, cn, Button, Badge, Collapsible, CollapsibleTrigger, CollapsibleContent, Boxes, ChevronDown, PackageCheck, Pencil, Tag, normalizeExternalUrl, formatCurrency, formatDate, proposalAveragePrice, stockProposalPriceLabel, stockProposalManagementLabel, EmptyState, buildStockItemViewsFromInventories, buildStockItemGroups, stockItemStatusBadgeClass, createZeroStockPurchaseBuilder, createStockProposalBuilder, actualProductTitle, buildStockSearchText, invoiceDisplayLabel, BoxItemInvoiceField };
+  const deps = { React, Fragment, useState, cn, Button, Badge, Loader2, Trash2, Collapsible, CollapsibleTrigger, CollapsibleContent, Boxes, ChevronDown, PackageCheck, Pencil, Tag, normalizeExternalUrl, formatCurrency, formatDate, proposalAveragePrice, stockProposalPriceLabel, stockProposalManagementLabel, EmptyState, buildStockItemViewsFromInventories, buildStockItemGroups, stockItemStatusBadgeClass, createZeroStockPurchaseBuilder, createStockProposalBuilder, actualProductTitle, buildStockSearchText, invoiceDisplayLabel, BoxItemInvoiceField };
   return new Function(...Object.keys(deps), `${code}\nreturn {${stockUiBaselineNames.join(",")}};`)(...Object.values(deps)) as T;
 }

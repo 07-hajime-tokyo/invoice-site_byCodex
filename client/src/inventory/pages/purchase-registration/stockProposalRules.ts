@@ -7,14 +7,7 @@ import { hasAnyProductText } from "./productText";
 import { stockModelName } from "./productPresentation";
 import { purchaseRowStatusKind } from "./rowStatus";
 
-export function normalizeStockProposalTitle(title: string): string {
-  let normalizedTitle = title.replace(/^登録漏れ\s*/u, "").replace(/\s+/g, " ").trim();
-  if (!normalizedTitle) return "-";
-  normalizedTitle = normalizedTitle.replace(/\b(?:ps\s*)?vita\s*1[01]00\b/gi, "Vita 1000");
-  normalizedTitle = normalizedTitle.replace(/\bnew\s*3ds\s*(?:ll|xl)\b/gi, "New 3DS LL");
-  normalizedTitle = normalizedTitle.replace(/\b3ds\s*(?:ll|xl)\b/gi, "3DS LL");
-  return normalizedTitle;
-}
+export { normalizeStockProposalTitleForGrouping as normalizeStockProposalTitle } from "../purchaseRegistrationStockProposal";
 
 export function stockProposalModelName(title: string, category?: string | null): string {
   const fromTitle = stockModelName(title);

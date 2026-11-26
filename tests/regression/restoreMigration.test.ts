@@ -125,11 +125,11 @@ describe("削除済み商品（deletedItems）", () => {
     const result = await api.client.inventory.deletedItems.restore.mutate({ id: recorded[0].id });
     expect(result).toEqual({ success: true });
 
-    // 復元はスナップショットから新しい行を upsert（zaicoId を引き継ぐ）し、
-    // 仕入先情報は null で作り直す（既存仕様）
-    const restored = await rows("SELECT * FROM local_inventories WHERE zaicoId=910001");
+    const restored = await rows("SELECT * FROM local_inventories WHERE id=910001");
     expect(restored).toHaveLength(1);
     expect(restored[0]).toMatchObject({
+      id: 910001,
+      zaicoId: null,
       title: "【テスト】携帯ゲーム機A",
       quantity: 2,
       unit: "個",
@@ -141,10 +141,9 @@ describe("削除済み商品（deletedItems）", () => {
       supplierUrl: null,
       isDeleted: 0,
     });
-    // 元の論理削除行はそのまま残る（既存仕様）
     expect(
-      await rows("SELECT isDeleted FROM local_inventories WHERE id=910001"),
-    ).toEqual([{ isDeleted: 1 }]);
+      await rows("SELECT id FROM local_inventories WHERE zaicoId=910001"),
+    ).toHaveLength(0);
     expect(await rows("SELECT * FROM deleted_inventories")).toHaveLength(0);
   });
 

@@ -22,7 +22,7 @@ const label = (patch: Partial<LabelView> = {}): LabelView => ({ key: "l", labelI
 const group = (patch: Partial<AllocationGroup> = {}): AllocationGroup => ({ key: "invoice-405", label: "No.405 相手", partner: "相手", rows: [row()], products: [product()], labels: [], required: 3, secured: 1, waiting: 2, purchaseTotal: 300, ...patch });
 const invoice = (invoiceNo: string, partner = "相手"): PurchaseRegistrationInvoice => ({ invoiceNo, partner, totalOrderQty: 4, totalDeliveredQty: 1, remainingQty: 3 });
 const encode = (v: unknown) => JSON.stringify(v);
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const digest = (value: string) => createHash("sha256").update(value.replace(/\r\n/g, "\n")).digest("hex");
 type Element = ReactElement<Record<string, any>>;
 function elements(node: ReactNode): Element[] {
   if (Array.isArray(node)) return node.flatMap(elements);

@@ -38,61 +38,53 @@ export function formatRemainingQty(value: number) {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
 }
 
+export const TRADE_SHIPMENT_CONFIRMATION_MEMO_KEY = "__trade_shipment_confirmation__";
+
+export function isTradeShipmentConfirmed(
+  row: { id: number; no: number | null; partner: string | null; productName: string | null; quantity: unknown },
+  memo: string | undefined,
+) {
+  if (!memo) return false;
+  try {
+    const confirmation = JSON.parse(memo);
+    const quantity = Number(row.quantity);
+    return confirmation?.version === 1 && confirmation.confirmedShipped === true &&
+      confirmation.tradeId === row.id && confirmation.invoiceNo === row.no &&
+      confirmation.partner === row.partner && confirmation.productName === row.productName &&
+      Number.isFinite(quantity) && quantity > 0 && confirmation.quantity === quantity;
+  } catch {
+    return false;
+  }
+}
+
 export function deriveTradeShipmentRegistrationStatus(input: {
   status: string | null;
   invoiceNo: number | null;
   paymentDate?: string | null;
   orderedQty: number;
   registeredQty: number;
-  actualShippedQty?: number;
-  fedexRegisteredQty?: number;
-  hasShipmentSignal: boolean;
+  shipmentConfirmed?: boolean;
 }) {
+  if (input.shipmentConfirmed) return "complete";
   const currentStatus = input.status ?? "";
   if (isClosedTradeYear(input.paymentDate)) return currentStatus;
 
   const invoiceNo = Number(input.invoiceNo ?? 0);
   if (input.orderedQty <= 0) return currentStatus;
-  const fedexRegisteredQty = input.fedexRegisteredQty ?? 0;
-  const effectiveRegisteredQty = Math.max(input.registeredQty, fedexRegisteredQty);
-  const hasSiteShipmentQty =
-    input.actualShippedQty !== undefined ||
-    input.registeredQty > 0 ||
-    fedexRegisteredQty > 0;
+  const effectiveRegisteredQty = Math.max(0, input.registeredQty);
+  const hasSiteShipmentQty = effectiveRegisteredQty > 0;
   if (Number.isFinite(invoiceNo) && invoiceNo > 0 && invoiceNo <= 399 && !hasSiteShipmentQty) {
     return "complete";
   }
-  if (isTradeRemainingStatus(currentStatus) && !hasSiteShipmentQty && !input.hasShipmentSignal) {
-    return "";
-  }
-  if (!hasSiteShipmentQty && input.hasShipmentSignal) {
-    return isTradeRemainingStatus(currentStatus) ? "" : currentStatus;
-  }
-
-  if (isTradeStatusComplete(currentStatus)) {
-    const actualShippedQty = input.actualShippedQty ?? input.orderedQty;
-    const actualRemaining = Math.max(0, input.orderedQty - actualShippedQty);
-    if (actualRemaining > 0) {
-      return `\u6b8b${formatRemainingQty(actualRemaining)}`;
+  if (!hasSiteShipmentQty) {
+    if (isTradeStatusComplete(currentStatus)) {
+      return `\u767a\u9001\u767b\u9332\u672a\u5b8c\u4e86\uff08\u6b8b${formatRemainingQty(input.orderedQty)}\u53f0\uff09`;
     }
-
-    const registrationRemaining = Math.max(0, input.orderedQty - effectiveRegisteredQty);
-    return registrationRemaining <= 0
-      ? "complete"
-      : `\u767a\u9001\u767b\u9332\u672a\u5b8c\u4e86\uff08\u6b8b${formatRemainingQty(registrationRemaining)}\u53f0\uff09`;
-  }
-
-  if (!input.hasShipmentSignal) return currentStatus;
-
-  const actualShippedQty =
-    input.actualShippedQty ?? effectiveRegisteredQty;
-  const actualRemaining = Math.max(0, input.orderedQty - actualShippedQty);
-  if (actualRemaining > 0) {
-    return `\u6b8b${formatRemainingQty(actualRemaining)}`;
+    if (isTradeRemainingStatus(currentStatus)) return "";
+    return currentStatus;
   }
 
   const registrationRemaining = Math.max(0, input.orderedQty - effectiveRegisteredQty);
   if (registrationRemaining <= 0) return "complete";
-  if (!isTradeStatusComplete(currentStatus) && !isTradeRemainingStatus(currentStatus)) return currentStatus;
-  return `\u767a\u9001\u767b\u9332\u672a\u5b8c\u4e86\uff08\u6b8b${formatRemainingQty(registrationRemaining)}\u53f0\uff09`;
+  return `\u6b8b${formatRemainingQty(registrationRemaining)}`;
 }
