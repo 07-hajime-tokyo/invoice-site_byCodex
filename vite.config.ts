@@ -159,6 +159,9 @@ const plugins = [
 ];
 
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_STAFF_REVIEW": JSON.stringify(process.env.VERCEL_GIT_COMMIT_REF === "staging"),
+  },
   plugins,
   resolve: {
     alias: {

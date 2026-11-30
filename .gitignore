@@ -45,6 +45,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 # Runtime data
+.local/
 pids
 *.pid
 *.seed

@@ -378,6 +378,14 @@ receiptAck.ts（受領確認）、ReceiptAckCell.tsx、exportCsv.ts、types.ts�
 | lib/supplier.ts / lib/tracking.ts | 仕入先 / 追跡の共通処理（purchases 系と registration 系で定義が異なる点に注意） |
 | lib/inboundDesk.ts / lib/productNameUtils.ts / lib/currentWorker.ts / lib/actionItemAttachments.ts | 荷受 / 商品名 / 作業者 / 添付の共通処理 |
 
+## スタッフ確認用のPreview
+
+| ファイル | 役割 |
+| --- | --- |
+| server/_core/staffStaging.ts / staffStaging.test.ts | スタッフ検証用のDB・認証・入庫APIの制限とテスト |
+| server/_core/vercelApp.ts | Vercelでアプリ読込前に検証用設定を適用 |
+| docs/staff-review.md | 入庫の受入手順と検証ブランチの更新方法 |
+
 ## tests/regression/ — DB再現リグレッション
 
 `node scripts/test-local-regression.mjs` で実行する、ローカルDBダンプを使った実データ検証（trade.test.ts ほか、計236件）。

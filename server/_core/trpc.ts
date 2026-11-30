@@ -2,12 +2,14 @@ import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from '@shared/const';
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
+import { checkStaffProcedure, isStaffPreview } from "./staffStaging";
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
 });
 
-const timing = t.middleware(async ({ path, type, next }) => {
+const timing = t.middleware(async ({ path, type, ctx, next }) => {
+  if (isStaffPreview()) checkStaffProcedure(path, Boolean(ctx.user));
   const startedAt = Date.now();
   const result = await next();
   console.info("[perf] trpc", {

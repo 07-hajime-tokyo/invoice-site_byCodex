@@ -1,4 +1,5 @@
 import express from "express";
+import { isStaffPreview } from "./staffStaging";
 import { readActionItemAttachment } from "../inventory/actionItemAttachmentStorage";
 import { readListingPhoto } from "../inventory/listingPhotoStorage";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
@@ -83,6 +84,13 @@ async function canReadInternalAsset(req: express.Request) {
 
 export async function createApiApp() {
   const app = express();
+
+  if (isStaffPreview()) {
+    app.use((req, res, next) => {
+      if (req.path.startsWith("/api/trpc/")) return next();
+      return res.sendStatus(403);
+    });
+  }
 
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));

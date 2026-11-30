@@ -67,6 +67,11 @@ function App() {
         defaultTheme="light"
       >
         <TooltipProvider>
+          {import.meta.env.VITE_STAFF_REVIEW && (
+            <div className="bg-amber-100 px-3 py-2 text-center text-sm font-semibold text-amber-950">
+              スタッフ検証版 ｜ 架空データで入庫を確認
+            </div>
+          )}
           <Toaster />
           <AuthGate>
             <Router />
