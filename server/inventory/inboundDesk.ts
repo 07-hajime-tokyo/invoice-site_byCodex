@@ -273,7 +273,11 @@ export async function insertInspectionActionItem(input: {
   if (existing) return existing.id;
 
   const partnerText = partner ? ` ${partner}` : "";
-  const detail = `No.${invoiceNo}${partnerText}向けの ${input.title}（${sourceKey}）が不良のため、代替品の仕入れをお願いします`;
+  // 管理番号を本文に出す。野田さんが仕入れ先を探すとき、No.とラベルIDだけでは
+  // どの在庫かたどれず手間がかかっていたため
+  const kanriNo = String(input.legacyManagementNo ?? "").trim();
+  const kanriText = kanriNo ? `管理番号 ${kanriNo} ／ ` : "";
+  const detail = `No.${invoiceNo}${partnerText}向けの ${input.title}（${kanriText}ラベル ${sourceKey}）が不良のため、代替品の仕入れをお願いします`;
   const [result] = await db.insert(actionItems).values({
     title: "代替品の仕入れ依頼",
     assignee: "野田さん",
