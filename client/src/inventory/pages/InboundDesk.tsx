@@ -407,7 +407,7 @@ function InvoiceRollupTable({
             <th className="px-3 py-2 text-right">必要</th>
             <th className="px-3 py-2 text-right">出庫済</th>
             <th className="px-3 py-2 text-right">在庫確保</th>
-            <th className="px-3 py-2 text-right">完了まであと</th>
+            <th className="px-3 py-2 text-right">未出庫</th>
             {projected ? (
               <th className="px-3 py-2 text-right">今回の荷受け</th>
             ) : null}
@@ -434,9 +434,7 @@ function InvoiceRollupTable({
                   : rollup.stockCount}
               </td>
               <td className="px-3 py-3 text-right font-semibold tabular-nums">
-                {projected
-                  ? rollup.remainingBeforeInbound
-                  : rollup.finalRemaining}
+                {Math.max(0, rollup.csvOrderQty - rollup.deliveredCount)}
               </td>
               {projected ? (
                 <td className="px-3 py-3 text-right font-semibold text-blue-700 tabular-nums">
@@ -2255,7 +2253,7 @@ export default function InboundDesk() {
             {hiddenCompletedCount > 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">
                 進行中の取引だけを出しています（完了済み {hiddenCompletedCount} 件は紙にも画面にも出しません。
-                No.399以下と、受注数まで出庫し終えたもの）。
+                No.399以下、完了登録済み、または受注数まで出庫し終えたもの）。
               </p>
             ) : null}
             {!isToday && !canPrintFulfillment ? (

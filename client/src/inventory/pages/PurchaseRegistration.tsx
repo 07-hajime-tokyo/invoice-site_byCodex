@@ -6340,9 +6340,15 @@ function AssignInvoiceControl({
         value={manual}
         onChange={(event) => setManual(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") submit(manual);
+          if (event.key === "Enter") {
+            event.preventDefault();
+            submit(manual);
+          }
         }}
       />
+      <Button type="button" size="sm" className="h-7 px-2" disabled={!manual.trim() || assign.isPending} onClick={() => submit(manual)}>
+        No.を指定
+      </Button>
     </span>
   );
 }
@@ -6463,6 +6469,19 @@ function BoxDeclarationPanel({ boxCode }: { boxCode: string }) {
     { enabled: Boolean(boxCode), staleTime: 5_000 },
   );
 
+  const utils = trpc.useUtils();
+  const match = trpc.inventory.orderManagement.setDeclarationMatch.useMutation({
+    onSuccess: async ({ labelId, tradeRecordId }) => {
+      setCopied(false);
+      await utils.inventory.orderManagement.boxDeclaration.invalidate({ boxCode });
+      toast.success(`${labelId} の明細指定を${tradeRecordId == null ? "解除" : "保存"}しました`);
+    },
+    onError: (error) => {
+      toast.error(error.message);
+      void declaration.refetch();
+    },
+  });
+  const updating = match.isPending || declaration.isFetching;
   const copyText = useMemo(() => {
     const data = declaration.data;
     if (!data) return "";
@@ -6486,6 +6505,7 @@ function BoxDeclarationPanel({ boxCode }: { boxCode: string }) {
         );
       }
     }
+    if (data.unmatched.length) lines.push(`※未照合 ${data.unmatched.length}点は合計に含まれていません`);
     return lines.join("\n");
   }, [declaration.data]);
 
@@ -6519,7 +6539,7 @@ function BoxDeclarationPanel({ boxCode }: { boxCode: string }) {
             「推定」は旧管理番号にインボイスNoが無く、この箱の他インボイスから引き当てたぶんです。
           </p>
         </div>
-        <Button type="button" size="sm" variant="outline" disabled={!copyText} onClick={() => void copyDeclaration()}>
+        <Button type="button" size="sm" variant="outline" disabled={updating || !data.lines.length || !copyText} onClick={() => void copyDeclaration()}>
           {copied ? <Check className="mr-2 h-4 w-4" /> : <ClipboardCopy className="mr-2 h-4 w-4" />}
           {copied ? "コピーしました" : "コピー"}
         </Button>
@@ -6578,11 +6598,25 @@ function BoxDeclarationPanel({ boxCode }: { boxCode: string }) {
         </div>
       )}
 
+      {data.manualMatches.length > 0 ? (
+        <details className="mt-3 rounded border bg-white p-2 text-xs">
+          <summary className="cursor-pointer font-semibold">明細を手動指定した個体 {data.manualMatches.length}点</summary>
+          {data.manualMatches.map((item) => (
+            <div key={item.labelId} className="mt-2 flex flex-wrap items-center gap-2">
+              <span>{item.labelId} {item.title} → No.{item.invoiceNo} {item.productName}（#{item.tradeRecordId}）</span>
+              <Button type="button" size="sm" variant="outline" disabled={updating}
+                onClick={() => match.mutate({ boxCode, labelId: item.labelId, invoiceNo: item.invoiceNo, tradeRecordId: null })}>
+                指定を解除
+              </Button>
+            </div>
+          ))}
+        </details>
+      ) : null}
       {data.unmatched.length > 0 ? (
         <div className="mt-3 rounded border border-amber-400 bg-amber-50 p-2 text-sm text-amber-950">
-          <div className="font-semibold">引当先が決まっていない個体 {data.unmatched.length}点</div>
+          <div className="font-semibold">合計に含まれていない個体 {data.unmatched.length}点</div>
           <p className="mt-1 text-xs">
-            この分は上の合計に入っていません。在庫から充てたものは、どのインボイス宛かを選んでください。
+            インボイスNo.を指定すると再計算します。品名が異なる場合や候補が複数ある場合は、該当する明細を選ぶと保存され、合計に加算されます。
           </p>
           <ul className="mt-2 space-y-2 text-xs">
             {data.unmatched.map((item) => (
@@ -6590,6 +6624,25 @@ function BoxDeclarationPanel({ boxCode }: { boxCode: string }) {
                 <span className="font-mono font-bold">{item.labelId}</span>
                 <span>{item.title}</span>
                 <span className="text-amber-800">— {item.reason}</span>
+                {item.invoiceNo && item.options.length > 0 ? (
+                  <select
+                    aria-label={`${item.labelId} の申告明細`}
+                    className="h-8 max-w-full rounded border bg-white px-2 text-sm"
+                    value=""
+                    disabled={updating}
+                    onChange={(event) => {
+                      if (!item.invoiceNo || !event.target.value) return;
+                      match.mutate({ boxCode, labelId: item.labelId, invoiceNo: item.invoiceNo, tradeRecordId: Number(event.target.value) });
+                    }}
+                  >
+                    <option value="" disabled>No.{item.invoiceNo} の明細を選択</option>
+                    {item.options.map((option) => (
+                      <option key={option.id} value={option.id} disabled={!option.available}>
+                        {option.productName} ／ {option.unitPrice == null ? "単価なし" : `${option.currency} ${formatDeclarationAmount(option.unitPrice)}`}（#{option.id}）
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
                 <AssignInvoiceControl
                   labelId={item.labelId}
                   candidates={item.invoiceCandidates}
@@ -6667,7 +6720,10 @@ function OutboundBoxPanel({
     { enabled: /^[ABCDEFGHJKLMNPQRSTUVWXYZ]{7}$/.test(normalizedTraceLabel) },
   );
 
-  const refreshBoxes = () => void utils.inventory.outboundBoxes.list.invalidate();
+  const refreshBoxes = () => {
+    void utils.inventory.outboundBoxes.list.invalidate();
+    void utils.inventory.orderManagement.boxDeclaration.invalidate();
+  };
   const mutationError = (label: string) => (error: { message: string }) => toast.error(`${label}: ${error.message}`);
   const openBox = trpc.inventory.outboundBoxes.open.useMutation({
     onSuccess: (box) => {

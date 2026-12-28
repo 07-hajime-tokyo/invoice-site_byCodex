@@ -1,3 +1,4 @@
+import * as React from "react";
 import { createPortal } from "react-dom";
 import type { InboundInvoiceRollup } from "../lib/inboundDesk";
 
@@ -179,11 +180,11 @@ export function InvoicePrintPackStyles() {
   );
 }
 
-function SummaryCard({ rollups, printedAt }: { rollups: InboundInvoiceRollup[]; printedAt: string }) {
+function SummaryCard({ rollups, printedAt, page }: { rollups: InboundInvoiceRollup[]; printedAt: string; page: string }) {
   return (
     <div className="docpack-card">
       <div className="docpack-card-head">
-        引当先ごとの充足状況
+        引当先ごとの充足状況{page}
         <span className="docpack-card-sub">　{printedAt} 時点</span>
       </div>
       <table className="docpack-table">
@@ -227,18 +228,10 @@ function SummaryCard({ rollups, printedAt }: { rollups: InboundInvoiceRollup[]; 
   );
 }
 
-function InvoiceCard({
-  rollup,
-  detail,
-}: {
-  rollup: InboundInvoiceRollup;
-  detail?: InvoiceProductDetail | null;
-}) {
-  const notShipped = Math.max(0, rollup.csvOrderQty - rollup.deliveredCount);
+function invoiceRows(rollup: InboundInvoiceRollup, detail?: InvoiceProductDetail | null) {
   // 品目ごとの発注数・出庫済・残りが取れていればそれを使う。
   // 取れないときだけ、取引CSVの数量と状況にそのまま落とす。
-  const rows =
-    detail?.products?.map((product) => ({
+  return (detail?.products.length ? detail.products : undefined)?.map((product) => ({
       name: product.productName,
       ordered: product.orderQty,
       delivered: product.deliveredQty,
@@ -250,11 +243,18 @@ function InvoiceCard({
       delivered: null as number | null,
       remaining: null as number | null,
     }));
+}
 
+function InvoiceCard({ rollup, rows, page }: {
+  rollup: InboundInvoiceRollup;
+  rows: ReturnType<typeof invoiceRows>[number][];
+  page: string;
+}) {
+  const notShipped = Math.max(0, rollup.csvOrderQty - rollup.deliveredCount);
   return (
     <div className="docpack-card">
       <div className="docpack-card-head">
-        No.{rollup.key} {rollup.partner}
+        No.{rollup.key} {rollup.partner}{page}
         <span className="docpack-card-sub">
           　受注 {rollup.csvOrderQty}／出庫済 {rollup.deliveredCount}／
           <strong>未出庫 {notShipped}</strong>　手元在庫 {rollup.stockCount}／検品待ち {rollup.inboundCount}／要仕入{" "}
@@ -391,16 +391,26 @@ export function InvoicePrintPack({
     push(`${activity.date} 荷受け`, activity.receipts, false);
     push(`${activity.date} 動作確認`, activity.inspections, true);
   } else {
-    cards.push(<SummaryCard key="summary" rollups={rollups} printedAt={printedAt} />);
+    // A4の1/4に収める。取引先名が2行になっても、末尾の未出庫分を切らない。
+    const pageNumber = (index: number, total: number) => total > 1 ? `（${index + 1}/${total}）` : "";
+    const summaries = chunk(rollups, 10);
+    summaries.forEach((rows, index) => {
+      cards.push(<SummaryCard key={`summary-${index}`} rollups={rows} printedAt={printedAt} page={pageNumber(index, summaries.length)} />);
+    });
     if (mode === "full") {
       for (const rollup of rollups) {
-        cards.push(
-          <InvoiceCard
-            key={`invoice-${rollup.key}`}
-            rollup={rollup}
-            detail={details?.[rollup.key] ?? null}
-          />
-        );
+        const rows = invoiceRows(rollup, details?.[rollup.key]);
+        const parts = rows.length ? chunk<(typeof rows)[number]>(rows, 10) : [[]];
+        parts.forEach((part, index) => {
+          cards.push(
+            <InvoiceCard
+              key={`invoice-${rollup.key}-${index}`}
+              rollup={rollup}
+              rows={part}
+              page={pageNumber(index, parts.length)}
+            />
+          );
+        });
       }
     }
   }

@@ -1,3 +1,5 @@
+import { declarationInvoiceNo } from "./boxDeclaration";
+import { clearDeclarationMatch, ensureDeclarationMatches } from "./declarationMatches";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -486,10 +488,19 @@ export const outboundBoxesRouter = router({
       const before = label.assignedInvoiceNo ?? null;
       if (before === nextInvoiceNo) return { labelId, invoiceNo: nextInvoiceNo, changed: false };
 
-      await db
-        .update(inventoryItemLabels)
-        .set({ assignedInvoiceNo: nextInvoiceNo })
-        .where(eq(inventoryItemLabels.id, label.id));
+      await ensureDeclarationMatches(db);
+      await db.transaction(async tx => {
+        const [current] = await tx.select().from(inventoryItemLabels)
+          .where(eq(inventoryItemLabels.id, label.id)).for("update");
+        if (!current || current.assignedInvoiceNo !== before) throw new Error("引当先が変更されました。再読み込みしてください");
+        await tx.update(inventoryItemLabels)
+          .set({ assignedInvoiceNo: nextInvoiceNo })
+          .where(eq(inventoryItemLabels.id, label.id));
+        const next = { ...current, assignedInvoiceNo: nextInvoiceNo };
+        if (current.outboundBoxId && declarationInvoiceNo(current) !== declarationInvoiceNo(next)) {
+          await tx.execute(clearDeclarationMatch(current.outboundBoxId, labelId));
+        }
+      });
 
       const workerName = input.operatorName?.trim() || ctx.user.name || ctx.user.email || "出荷担当";
       const now = new Date();
@@ -520,10 +531,15 @@ export const outboundBoxesRouter = router({
       const box = await getBoxByCode(normalizeOutboundScan(input.boxCode));
       if (!box || box.status !== "open") throw new Error("開いている箱からのみ取り消せます");
       const db = await requireDb();
-      await db.update(inventoryItemLabels).set({ outboundBoxId: null }).where(and(
-        eq(inventoryItemLabels.outboundBoxId, box.id),
-        eq(inventoryItemLabels.labelId, normalizeOutboundScan(input.labelId)),
-      ));
+      const labelId = normalizeOutboundScan(input.labelId);
+      await ensureDeclarationMatches(db);
+      await db.transaction(async tx => {
+        await tx.update(inventoryItemLabels).set({ outboundBoxId: null }).where(and(
+          eq(inventoryItemLabels.outboundBoxId, box.id),
+          eq(inventoryItemLabels.labelId, labelId),
+        ));
+        await tx.execute(clearDeclarationMatch(box.id, labelId));
+      });
       return getBoxDetail(box.boxCode);
     }),
 

@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { InvoicePrintPack } from "../client/src/inventory/components/InvoicePrintPack";
 import { describe, expect, it } from "vitest";
 import {
   buildInboundInvoiceRollups,
@@ -150,6 +153,35 @@ describe("filterActiveInvoiceRollups", () => {
       ...overrides,
     };
   }
+
+  it.each([4, 5, 6])("No.406 未出庫5台は手元在庫が%d台でも画面と印刷に残す", stockCount => {
+    const rows = buildInboundInvoiceRollups([
+      rollup({ key: "406", deliveredCount: 5, stockCount }),
+      rollup({ key: "407", deliveredCount: 10 }),
+      rollup({ key: "408", manualComplete: true }),
+      rollup({ key: "409", csvStatus: "complete" }),
+    ], []);
+    const active = filterActiveInvoiceRollups(rows);
+    expect(active.map(row => row.key)).toEqual(["406"]);
+    expect(active[0].csvOrderQty - active[0].deliveredCount).toBe(5);
+    expect(active[0].stillShortAfterInbound).toBe(Math.max(0, 5 - stockCount));
+  });
+
+  it("一覧と内訳の続きも印刷し、末尾のNo.406と未出庫5台を落とさない", () => {
+    const rows = Array.from({ length: 11 }, (_, i) => rollup({ key: String(406 + i), deliveredCount: 5, stockCount: 5 }));
+    const html = renderToStaticMarkup(createElement(InvoicePrintPack, {
+      rollups: filterActiveInvoiceRollups(buildInboundInvoiceRollups(rows, [])),
+      mode: "full", printedAt: "12/29", details: {
+        "406": { invoiceNo: "406", products: Array.from({ length: 11 }, (_, i) => ({
+          productName: "商品" + i, orderQty: 1, deliveredQty: 0, remainingQty: 1,
+        })) },
+      },
+    }));
+    expect(html).toContain("引当先ごとの充足状況（2/2）");
+    expect(html.match(/No\.406/g)).toHaveLength(3);
+    expect(html).toContain("未出庫 5");
+    expect(html).toContain("商品10");
+  });
 
   it("No.399以下は出庫登録が無くても隠す", () => {
     // 出庫登録の仕組みができる前の取引。deliveredCount が 0 のままなので

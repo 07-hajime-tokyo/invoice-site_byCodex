@@ -31,6 +31,8 @@ export type InboundLabel = {
 };
 
 export type InboundInvoiceSummary = {
+  manualComplete?: boolean;
+  csvStatus?: string;
   key: string;
   partner: string;
   csvOrderQty: number;
@@ -212,7 +214,8 @@ export function buildInboundInvoiceRollups(
         ),
       };
     })
-    .filter(summary => summary.inboundCount > 0 || summary.finalRemaining > 0)
+    // 在庫が揃って要仕入が0になっても、箱詰めには未出庫の一覧が必要。
+    .filter(summary => summary.inboundCount > 0 || summary.csvOrderQty > summary.deliveredCount)
     .sort((a, b) => Number(b.key) - Number(a.key));
 }
 
@@ -220,7 +223,8 @@ export function buildInboundInvoiceRollups(
  * 表示から外してよい「終わった取引」の判定。
  *
  * 1) No.399以下は完了扱い（shared/tradeStatus.ts と同じ基準）
- * 2) 400以降でも、受注数まで出庫し終えたものは完了扱い（2026-08-16 村上さん指示）
+ * 2) 手動完了または取引データで全明細が完了したもの
+ * 3) 400以降でも、受注数まで出庫し終えたものは完了扱い（2026-08-16 村上さん指示）
  *
  * 出庫登録の仕組みができる前の取引は出庫済が0のまま残るため、
  * 「不足数 > 0」だけを条件にすると古い取引が永久に消えない。
@@ -229,6 +233,7 @@ export function buildInboundInvoiceRollups(
 export function isCompletedInvoiceRollup(rollup: InboundInvoiceRollup): boolean {
   const invoiceNo = Number(rollup.key);
   if (!Number.isFinite(invoiceNo) || invoiceNo <= 399) return true;
+  if (rollup.manualComplete || rollup.csvStatus === "complete") return true;
   const ordered = Number(rollup.csvOrderQty) || 0;
   const delivered = Number(rollup.deliveredCount) || 0;
   return ordered > 0 && delivered >= ordered;

@@ -1,3 +1,5 @@
+import { buildBoxDeclaration } from "./boxDeclaration";
+import { readDeclarationMatches, setDeclarationMatch } from "./declarationMatches";
 import { z } from "zod";
 import { google } from "googleapis";
 import { COOKIE_NAME, ADMIN_EMAILS } from "@shared/const";
@@ -6,7 +8,6 @@ import { allocateShipmentItemsToCsvProducts, extractColor, extractManagementHint
 import {
   invoiceGroupKeyFromDeliveryNo,
   invoiceNoFromDeliveryNo as invoiceNoFromDeliveryNoStrict,
-  invoiceNoFromManagementNo,
   normalizeAssignedInvoiceNo,
   resolveDeliveryItemInvoiceNo,
 } from "@shared/invoiceKey";
@@ -790,108 +791,6 @@ function mergeShipmentGasItems(items: ShipmentGasItem[]): ShipmentGasItem[] {
 // 読み取りの正本は shared/invoiceKey.ts。従来の呼び出し名だけ残す。
 const invoiceNoPrefixFromDeliveryNo = invoiceNoFromDeliveryNoStrict;
 const invoiceNoFromDeliveryNo = invoiceGroupKeyFromDeliveryNo;
-
-function compactShipmentName(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[　\s・･_\-ー]/g, "")
-    .replace(/ニンテンドー|nintendo/g, "")
-    .replace(/カラー/g, "color")
-    .trim();
-}
-
-/** 取引データの通貨表記（ユーロ・ドル）を、送り状に書く3文字コードへ寄せる。 */
-function normalizeDeclarationCurrency(value: string | null | undefined): string {
-  const text = String(value ?? "").normalize("NFKC").trim();
-  if (!text) return "—";
-  const lower = text.toLowerCase();
-  if (text.includes("ユーロ") || lower === "eur" || text.includes("€")) return "EUR";
-  if (text.includes("ドル") || lower === "usd" || text.includes("$")) return "USD";
-  if (text.includes("円") || lower === "jpy" || text.includes("¥")) return "JPY";
-  return text;
-}
-
-function isRandomShipmentName(value: string): boolean {
-  const target = compactShipmentName(value);
-  return target.includes("ランダム") || target.includes("random") || target.includes("ramdom");
-}
-
-function shipmentModelKey(value: string): string {
-  const target = compactShipmentName(value);
-  if (/new3ds(ll|xl)|n3ds(ll|xl)/.test(target)) return "new3dsll";
-  if (/new2ds(ll|xl)|n2ds(ll|xl)/.test(target)) return "new2dsll";
-  if (/new3ds|n3ds/.test(target)) return "new3ds";
-  if (/(^|[^a-z])3ds(ll|xl)/.test(target) || target.includes("3dsll")) return "3dsll";
-  if (target.includes("3ds")) return "3ds";
-  if (target.includes("vita2000") || target.includes("psvita2000") || target.includes("pch2000")) return "vita2000";
-  if (target.includes("vita1000") || target.includes("psvita1000") || target.includes("pch1000") || target.includes("pch1100")) return "vita1000";
-  if (target.includes("switchlite")) return "switchlite";
-  if (target.includes("switch")) return "switch";
-  if (target.includes("psp3000")) return "psp3000";
-  if (target.includes("psp2000")) return "psp2000";
-  if (target.includes("psp1000")) return "psp1000";
-  if (target.includes("psp")) return "psp";
-  if (target.includes("dslite")) return "dslite";
-  if (target.includes("dsill") || target.includes("dsixl") || /dsi(ll|xl)/.test(target)) return "dsill";
-  if (target.includes("dsi")) return "dsi";
-  return target;
-}
-
-function shipmentColorTokens(value: string): Set<string> {
-  const target = compactShipmentName(value);
-  const tokens = new Set<string>();
-  const pairs: Array<[string, string]> = [
-    ["ブラック", "black"], ["黒", "black"], ["black", "black"],
-    ["ホワイト", "white"], ["白", "white"], ["white", "white"],
-    ["パールホワイト", "white"], ["pearlwhite", "white"], ["pearl white", "white"],
-    ["ブルー", "blue"], ["青", "blue"], ["blue", "blue"],
-    ["レッド", "red"], ["ワインレッド", "red"], ["赤", "red"], ["red", "red"], ["winered", "red"], ["wine red", "red"],
-    ["ピンク", "pink"], ["pink", "pink"],
-    ["ミント", "mint"], ["mint", "mint"],
-    ["ライム", "lime"], ["lime", "lime"],
-    ["グリーン", "green"], ["緑", "green"], ["green", "green"],
-    ["イエロー", "yellow"], ["黄色", "yellow"], ["yellow", "yellow"],
-    ["パープル", "purple"], ["紫", "purple"], ["purple", "purple"],
-    ["アクア", "aqua"], ["aqua", "aqua"],
-    ["ターコイズ", "turquoise"], ["turquoise", "turquoise"],
-    ["ラベンダー", "lavender"], ["lavender", "lavender"],
-    ["シルバー", "silver"], ["silver", "silver"],
-    ["ゴールド", "gold"], ["gold", "gold"],
-    ["グレー", "gray"], ["gray", "gray"], ["grey", "gray"],
-    ["カーキ", "khaki"], ["khaki", "khaki"],
-    ["ブラウン", "brown"], ["茶", "brown"], ["brown", "brown"],
-    ["ダークブラウン", "brown"], ["darkbrown", "brown"], ["dark brown", "brown"],
-    ["オレンジ", "orange"], ["orange", "orange"],
-    ["メタリック", "metallic"], ["metallic", "metallic"],
-  ];
-  for (const [needle, token] of pairs) {
-    if (target.includes(compactShipmentName(needle))) tokens.add(token);
-  }
-  return tokens;
-}
-
-function shipmentProductMatches(orderName: string, shippedName: string): boolean {
-  const orderModel = shipmentModelKey(orderName);
-  const shippedModel = shipmentModelKey(shippedName);
-  if (!orderModel || !shippedModel || orderModel !== shippedModel) return false;
-  if (isRandomShipmentName(orderName) || isRandomShipmentName(shippedName)) return true;
-
-  const orderColors = shipmentColorTokens(orderName);
-  const shippedColors = shipmentColorTokens(shippedName);
-  const orderCompact = compactShipmentName(orderName);
-  if (orderCompact.includes("other") || orderCompact.includes("その他") || orderCompact.includes("それ以外")) {
-    return true;
-  }
-  if (orderCompact.includes("base") || orderCompact.includes("ベース")) {
-    orderColors.delete("base");
-  }
-  if (orderColors.size === 0 || shippedColors.size === 0) return true;
-  for (const color of Array.from(orderColors)) {
-    if (color === "metallic") continue;
-    if (shippedColors.has(color)) return true;
-  }
-  return false;
-}
 
 async function alignShipmentItemsToOrderRows(invoiceNo: string, items: ShipmentGasItem[]): Promise<ShipmentGasItem[]> {
   // 個体IDを持つ箱経由の行はidentityを落とさないことを優先する。
@@ -7079,12 +6978,12 @@ export const inventoryRouter = router({
   // 発注管理（管理番号キーで発注済み・出庫済み・在庫数を集計）
   // ============================================================
   orderManagement: router({
+    setDeclarationMatch,
     /**
      * 箱の中身をFedEx送り状の申告明細にする。
      *
      * 単価と通貨は取引データ（trade_records）が持っている。箱→個体ラベル→旧管理番号→
      * インボイスNo の経路は既にFedEx紐付けで通っているので、突き合わせて金額を出すだけ。
-     * 突き合わせは発送管理シート書き込みと同じ shipmentProductMatches を使う。
      */
     boxDeclaration: protectedProcedure
       .input(z.object({ boxCode: z.string().min(1).max(20) }))
@@ -7106,136 +7005,16 @@ export const inventoryRouter = router({
           .from(labelTbl)
           .where(eq(labelTbl.outboundBoxId, box.id));
 
-        const orderRows = await getOrderRowsFromTradeRecords().catch(() => []);
-        const rowsByInvoice = new Map<string, OrderCsvRow[]>();
-        for (const row of orderRows) {
-          if (!row.productName.trim()) continue;
-          rowsByInvoice.set(row.invoiceNo, [...(rowsByInvoice.get(row.invoiceNo) ?? []), row]);
-        }
-
-        type DeclarationLine = {
-          key: string;
-          invoiceNo: string | null;
-          partner: string;
-          productName: string;
-          quantity: number;
-          /** 旧管理番号からインボイスNoを読めず、箱の中の他インボイスから推定した行 */
-          estimatedQuantity: number;
-          unitPrice: number | null;
-          currency: string;
-          subtotal: number | null;
-        };
-        const lineByKey = new Map<string, DeclarationLine>();
-        const unmatched: Array<{
-          labelId: string;
-          title: string;
-          managementNo: string | null;
-          invoiceCandidates: string[];
-          reason: string;
-        }> = [];
-
-        /** 色まで一致する行を優先し、無ければ「ランダムカラー」等の総称行に落とす。 */
-        function pickRow(candidates: OrderCsvRow[], title: string): OrderCsvRow | null {
-          const exact = candidates.find(
-            (row) => !isRandomShipmentName(row.productName) && shipmentProductMatches(row.productName, title),
-          );
-          return exact ?? candidates.find((row) => shipmentProductMatches(row.productName, title)) ?? null;
-        }
-
-        // 在庫から充当したぶんは旧管理番号にインボイスNoが無い。
-        // その場合は「この箱に入っている他のインボイス」だけを探索範囲にして推定する。
-        // 候補が1つに絞れないときは推定せず、未照合として人に返す。
-        const invoicesInBox = Array.from(
-          new Set(
-            labels
-              .map((row) => invoiceNoFromManagementNo(row.legacyManagementNo?.trim() || null))
-              .filter((value): value is string => Boolean(value)),
-          ),
-        );
-
-        for (const label of labels) {
-          const managementNo = label.legacyManagementNo?.trim() || null;
-          // 人が指定した引当先があればそれが正。在庫充当や別インボイスからの振替はこれで解決する。
-          const invoiceNo =
-            normalizeAssignedInvoiceNo(label.assignedInvoiceNo) ?? invoiceNoFromManagementNo(managementNo);
-          const title = String(label.title ?? "").trim();
-          let matched = invoiceNo ? pickRow(rowsByInvoice.get(invoiceNo) ?? [], title) : null;
-          let estimated = false;
-
-          if (!matched && !invoiceNo) {
-            const guesses = invoicesInBox
-              .map((candidateInvoiceNo) => pickRow(rowsByInvoice.get(candidateInvoiceNo) ?? [], title))
-              .filter((row): row is OrderCsvRow => Boolean(row));
-            const distinct = new Map(guesses.map((row) => [`${row.invoiceNo}::${row.productName}`, row]));
-            if (distinct.size === 1) {
-              matched = Array.from(distinct.values())[0];
-              estimated = true;
-            }
-          }
-
-          if (!matched) {
-            unmatched.push({
-              labelId: label.labelId,
-              title,
-              managementNo,
-              invoiceCandidates: invoicesInBox,
-              reason: !invoiceNo
-                ? "旧管理番号からインボイスNoを読めず、この箱のインボイスからも1つに絞れません"
-                : (rowsByInvoice.get(invoiceNo) ?? []).length === 0
-                  ? `取引データにNo.${invoiceNo}の明細がありません`
-                  : `No.${invoiceNo}の明細に一致する商品名が見つかりません`,
-            });
-            continue;
-          }
-
-          const key = `${matched.invoiceNo}::${matched.productName}`;
-          const current = lineByKey.get(key);
-          if (current) {
-            current.quantity += 1;
-            if (estimated) current.estimatedQuantity += 1;
-            current.subtotal = current.unitPrice == null ? null : current.unitPrice * current.quantity;
-            continue;
-          }
-          lineByKey.set(key, {
-            key,
-            invoiceNo: matched.invoiceNo,
-            partner: matched.partner,
-            productName: matched.productName,
-            quantity: 1,
-            estimatedQuantity: estimated ? 1 : 0,
-            unitPrice: matched.sellingPrice,
-            currency: normalizeDeclarationCurrency(matched.currency),
-            subtotal: matched.sellingPrice,
-          });
-        }
-
-        const lines = Array.from(lineByKey.values()).sort((a, b) => {
-          const invoiceDiff = Number(a.invoiceNo ?? 0) - Number(b.invoiceNo ?? 0);
-          return invoiceDiff !== 0 ? invoiceDiff : a.productName.localeCompare(b.productName, "ja");
-        });
-
-        const totalsByCurrency = new Map<string, { currency: string; quantity: number; amount: number; incomplete: boolean }>();
-        for (const line of lines) {
-          const current = totalsByCurrency.get(line.currency) ?? {
-            currency: line.currency,
-            quantity: 0,
-            amount: 0,
-            incomplete: false,
-          };
-          current.quantity += line.quantity;
-          if (line.subtotal == null) current.incomplete = true;
-          else current.amount += line.subtotal;
-          totalsByCurrency.set(line.currency, current);
-        }
-
+        const [orderRows, selections] = await Promise.all([
+          getOrderRowsFromTradeRecords(),
+          readDeclarationMatches(db, box.id),
+        ]);
         return {
           boxCode: box.boxCode,
           status: box.status,
           trackingNumber: box.trackingNumber ?? null,
           itemCount: labels.length,
-          lines,
-          totals: Array.from(totalsByCurrency.values()),
-          unmatched,
+          ...buildBoxDeclaration(labels, orderRows, selections),
         };
       }),
 
