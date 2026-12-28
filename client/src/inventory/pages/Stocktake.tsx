@@ -3,7 +3,11 @@ import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StocktakeCamera } from "../components/StocktakeCamera";
-import { stocktakeCode, summarizeStocktake } from "@shared/stocktake";
+import {
+  splitStocktakeCodes,
+  SCAN_BATCH_SIZE,
+  summarizeStocktake,
+} from "@shared/stocktake";
 
 const money = (n: number) =>
   n.toLocaleString("ja-JP", {
@@ -39,7 +43,8 @@ export default function Stocktake() {
   const [notes, setNotes] = useState("");
   const [pending, setPending] = useState(0);
   const [newSession, setNewSession] = useState(false);
-  const scanInput = useRef<HTMLInputElement>(null);
+  const scanInput = useRef<HTMLTextAreaElement>(null);
+  const [scanError, setScanError] = useState("");
   const queue = useRef<string[]>([]);
   const busy = useRef(false);
   const finalizing = useRef(false);
@@ -64,6 +69,8 @@ export default function Stocktake() {
     if (pending || busy.current || record.isPending) return;
     setId(value);
     setNewSession(false);
+    setScan("");
+    setScanError("");
     setNotes("");
     setError("");
     setMessage("");
@@ -113,12 +120,16 @@ export default function Stocktake() {
     busy.current = true;
     try {
       while (queue.current.length) {
+        const codes = queue.current.slice(0, SCAN_BATCH_SIZE);
         const result = await record.mutateAsync({
           id,
-          action: { type: "scan", code: queue.current[0] },
+          action:
+            codes.length === 1
+              ? { type: "scan", code: codes[0] }
+              : { type: "batch", codes },
         });
         utils.inventory.stocktake.get.setData({ id }, result);
-        queue.current.shift();
+        queue.current.splice(0, codes.length);
         saveQueue();
         setMessage(result.message);
         setError("");
@@ -134,16 +145,21 @@ export default function Stocktake() {
   function enqueue(raw: string) {
     if (!open || finalizing.current) return;
     try {
-      const code = stocktakeCode(raw);
-      if (!queue.current.includes(code)) {
-        queue.current.push(code);
-        saveQueue();
-      }
+      const codes = splitStocktakeCodes(raw);
+      if (codes.length > SCAN_BATCH_SIZE)
+        throw new Error(
+          "一度に500件まで入力できます。分けて確認してください。"
+        );
+      queue.current.push(...codes);
+      setScanError("");
+      setError("");
+      setMessage("");
+      saveQueue();
       setScan("");
       void drain();
       scanInput.current?.focus();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "QRを確認してください");
+      setScanError(e instanceof Error ? e.message : "QRを確認してください");
     }
   }
   async function manual(inventoryId: number, quantity: number) {
@@ -160,7 +176,14 @@ export default function Stocktake() {
     }
   }
   async function finish() {
-    if (!session || queue.current.length || busy.current || !finishChecked) return;
+    if (
+      !session ||
+      scan.trim() ||
+      queue.current.length ||
+      busy.current ||
+      !finishChecked
+    )
+      return;
     finalizing.current = true;
     setFinishing(true);
     try {
@@ -398,28 +421,57 @@ export default function Stocktake() {
           </p>
           {open && (
             <section className={`${panel} border-emerald-400`}>
-              <h2 className="font-semibold">2. 商品QRを順にスキャン</h2>
+              <h2 className="font-semibold">2. QRをスキャン・一括入力</h2>
+              <p className="text-sm text-muted-foreground">
+                7文字ずつ自動で分割します。連続読み取り、改行、空白、カンマ区切りに対応（最大500件）。在庫と一致しないQRは別枠に記録します。
+              </p>
               <form
-                className="flex gap-2"
+                className="flex items-start gap-2"
                 onSubmit={e => {
                   e.preventDefault();
                   enqueue(scan);
                 }}
               >
-                <Input
+                <textarea
+                  className="min-w-0 flex-1 rounded-md border px-3 py-2 font-mono text-sm break-all"
+                  rows={3}
+                  spellCheck={false}
+                  onKeyDown={e => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault();
+                      if (e.currentTarget.value.trim())
+                        enqueue(e.currentTarget.value);
+                    }
+                  }}
                   ref={scanInput}
                   autoFocus
                   autoComplete="off"
                   aria-label="商品QRまたは箱QR"
-                  placeholder="QRリーダーで読取 → Enter"
+                  placeholder="QRを続けて読み取るか、貼り付けて確認（Enter）"
                   value={scan}
-                  onChange={e => setScan(e.target.value)}
+                  onChange={e => {
+                    setScan(e.target.value);
+                    setScanError("");
+                  }}
                 />
                 <Button type="submit" disabled={!scan.trim() || finishing}>
-                  確認
+                  {scan.trim().length > 7 ? "まとめて確認" : "確認"}
                 </Button>
               </form>
-              <StocktakeCamera onScan={enqueue} disabled={!open || finishing} />
+              {scanError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {scanError} 今回の入力は保存していません。
+                </p>
+              )}
+              {error && <p className="text-sm text-destructive">{error}</p>}
+              <StocktakeCamera
+                onScan={enqueue}
+                disabled={!open || finishing || !!scan.trim()}
+              />
               <p
                 role="status"
                 aria-live="polite"
@@ -585,9 +637,21 @@ export default function Stocktake() {
                     } catch {}
                   }}
                 />
-                <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={finishChecked} onChange={e => setFinishChecked(e.target.checked)} />差異を確認しました。確定後はこの記録へのスキャン追加ができなくなることを了承します。</label>
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={finishChecked}
+                    onChange={e => setFinishChecked(e.target.checked)}
+                  />
+                  差異を確認しました。確定後はこの記録へのスキャン追加ができなくなることを了承します。
+                </label>
                 <Button
-                  disabled={pending > 0 || record.isPending || !finishChecked}
+                  disabled={
+                    pending > 0 ||
+                    record.isPending ||
+                    !!scan.trim() ||
+                    !finishChecked
+                  }
                   onClick={finish}
                 >
                   棚卸記録を確定する

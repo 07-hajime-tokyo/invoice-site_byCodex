@@ -324,3 +324,28 @@ export async function writeYahooListingRow(payload: DefectiveSheetPayload) {
     return { success: false, message };
   }
 }
+
+/** 日付訂正時は人の編集や写真・相場を上書きせず、既存の発送日セルだけ更新する。 */
+export async function correctYahooSheetDates(ids: string[], day:string) {
+  if (!ids.length) return 0;
+  const sheets=getSheetsClient();
+  if(!sheets) throw new Error("シート接続未設定");
+  const spreadsheetId=YAHOO_LISTING_SPREADSHEET_ID;
+  const sheet=YAHOO_LISTING_SHEET_NAME+"!";
+  const values=sheets.spreadsheets.values;
+  const headers=(await values.get({spreadsheetId,range:sheet+"1:1"})).data.values?.[0]??[];
+  const idIndex=headers.indexOf("商品ID");
+  const dateIndex=headers.indexOf("発送日");
+  if(idIndex<0 || dateIndex<0 || headers.lastIndexOf("商品ID")!==idIndex || headers.lastIndexOf("発送日")!==dateIndex) throw new Error("列を特定できません");
+  const col=columnLetter(idIndex);
+  const rows=(await values.get({spreadsheetId,range:sheet+col+"2:"+col})).data.values??[];
+  const keys=rows.map(r=>String(r[0]??"").trim());
+  const data=ids.flatMap(id=>{
+    const i=keys.indexOf(id);
+    if(i<0 || keys.lastIndexOf(id)!==i) return [];
+    return [{range:sheet+columnLetter(dateIndex)+(i+2),values:[[day]]}];
+  });
+  if(!data.length) return 0;
+  const response=await values.batchUpdate({spreadsheetId,requestBody:{valueInputOption:"USER_ENTERED",data}});
+  return response.data.totalUpdatedCells??0;
+}

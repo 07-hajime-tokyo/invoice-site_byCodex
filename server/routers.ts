@@ -25,7 +25,7 @@ import { z } from "zod";
 import { google } from "googleapis";
 import { getDb, upsertUser } from "./db";
 import { invoiceClients, invoices, invoiceItems, invoiceSettings, invoiceNumberHistory, whatsappChatHistory, whatsappConversations, whatsappMessages, chatKnowledge, aiChatMessages, chatConversations, tradeRecords, shipments, shipmentItems } from "../drizzle/schema";
-import { isOwnerSender, looksJapanese, makeDedupeKey, parseWhatsAppExport, translateMessages } from "./whatsappConversations";
+import { translateMessages } from "./whatsappConversations";
 import { eq, desc, asc, or, like, and, gte, sql, isNull, isNotNull, inArray } from "drizzle-orm";
 
 /** WhatsApp会話履歴：既定で表示する期間（日） */
@@ -3003,131 +3003,8 @@ Return ONLY valid JSON, no markdown, no explanation.`
         return { url, key };
       }),
    }),
-  // ─── WhatsApp history upload & invoice number extraction ──────────────────
+  // ─── Legacy history and invoice numbering ──────────────────
   whatsappHistory: router({
-    /**
-     * Upload WhatsApp export files (PDFs + _chat.txt) and extract invoice numbers.
-     * Files are sent as base64. Returns all extracted numbers and the next invoice number.
-     */
-    extractNumbers: protectedProcedure
-      .input(z.object({
-        files: z.array(z.object({
-          name: z.string(),
-          base64: z.string(),
-          mimeType: z.string(),
-        })),
-      }))
-      .mutation(async ({ input }) => {
-        const dbConn = await getDb();
-        if (!dbConn) throw new Error("DB connection failed");
-        const db = dbConn;
-        const extracted: Array<{ number: number; source: string; rawValue: string }> = [];
-
-        for (const file of input.files) {
-          const name = file.name;
-
-          // 1) PDF filename: "Invoice - 0372.pdf" (strict: space-hyphen-space format only)
-          if (name.toLowerCase().endsWith(".pdf")) {
-            const m = name.match(/^Invoice\s+-\s+(\d{3,6})\.pdf$/i);
-            if (m) {
-              extracted.push({ number: parseInt(m[1], 10), source: "filename", rawValue: name });
-            }
-          }
-
-          // 2) _chat.txt: scan for "Invoice - 0372.pdf" format ONLY (strict: space-hyphen-space)
-          // This matches only the canonical "Invoice - XXXX.pdf" filename format
-          // Deliberately excludes "invoice0523.pdf", "Invoice-0372.pdf", etc.
-          if (name === "_chat.txt" || name.endsWith(".txt")) {
-            const text = Buffer.from(file.base64, "base64").toString("utf8");
-            // Strict pattern: "Invoice - 0280.pdf" with mandatory space-hyphen-space
-            const strictPattern = /Invoice\s+-\s+(\d{3,6})\.pdf/g;
-            let m;
-            while ((m = strictPattern.exec(text)) !== null) {
-              const num = parseInt(m[1], 10);
-              // Skip year-like numbers (2000-2099) and numbers > 9999
-              if (num > 0 && !(num >= 2000 && num <= 2099) && num <= 9999) {
-                extracted.push({ number: num, source: "chat_text", rawValue: m[0] });
-              }
-            }
-          }
-
-          // 3) Image (screenshot): use Forge API vision to extract invoice numbers
-          if (file.mimeType.startsWith("image/")) {
-            try {
-              const forgeUrl = process.env.BUILT_IN_FORGE_API_URL;
-              const forgeKey = process.env.BUILT_IN_FORGE_API_KEY;
-              if (forgeUrl && forgeKey) {
-                const res = await fetch(`${forgeUrl}/v1/chat/completions`, {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${forgeKey}`,
-                  },
-                  body: JSON.stringify({
-                    model: "gpt-4o",
-                    messages: [{
-                      role: "user",
-                      content: [
-                        {
-                          type: "text",
-                          text: "Look at this WhatsApp screenshot. Extract ALL invoice numbers you can see (e.g. from filenames like 'Invoice - 0372.pdf' or text like 'Invoice: 0372'). Return ONLY a JSON array of numbers, e.g. [372, 373]. If none found, return []."
-                        },
-                        {
-                          type: "image_url",
-                          image_url: { url: `data:${file.mimeType};base64,${file.base64}` }
-                        }
-                      ]
-                    }],
-                    max_tokens: 256,
-                  }),
-                });
-                if (res.ok) {
-                  const data = await res.json() as any;
-                  const text = data.choices?.[0]?.message?.content ?? "[]";
-                  const match = text.match(/\[([\d,\s]+)\]/);
-                  if (match) {
-                    const nums = match[1].split(",").map((n: string) => parseInt(n.trim(), 10)).filter((n: number) => !isNaN(n) && n > 0);
-                    for (const num of nums) {
-                      extracted.push({ number: num, source: "screenshot", rawValue: `screenshot:${name}` });
-                    }
-                  }
-                }
-              }
-            } catch (e) {
-              console.error("Forge API vision error:", e);
-            }
-          }
-        }
-
-        // Deduplicate by number
-        const seen = new Set<number>();
-        const unique = extracted.filter(e => {
-          if (seen.has(e.number)) return false;
-          seen.add(e.number);
-          return true;
-        });
-
-        // Save to DB
-        if (unique.length > 0) {
-          await db.insert(invoiceNumberHistory).values(
-            unique.map(e => ({ number: e.number, source: e.source, rawValue: e.rawValue }))
-          );
-        }
-
-        // Get max number from DB (including previously stored)
-        const allRows = await db.select().from(invoiceNumberHistory);
-        const maxNumber = allRows.reduce((max, row) => Math.max(max, row.number), 0);
-        const nextNumber = maxNumber + 1;
-        const nextFormatted = String(nextNumber).padStart(4, "0");
-
-        return {
-          extracted: unique,
-          maxNumber,
-          nextNumber,
-          nextFormatted,
-        };
-      }),
-
     /**
      * Get the current max invoice number from DB and return the next one.
      */
@@ -3156,44 +3033,6 @@ Return ONLY valid JSON, no markdown, no explanation.`
         nextFormatted: String(nextNumber).padStart(4, "0"),
       };
     }),
-
-    /**
-     * Save a chat history item (screenshot or text) to DB/S3 for future re-analysis.
-     */
-    saveHistory: protectedProcedure
-      .input(z.object({
-        label: z.string().min(1),
-        type: z.enum(["screenshot", "chat_text"]),
-        fileName: z.string().optional(),
-        base64: z.string().optional(),   // for images
-        mimeType: z.string().optional(), // for images
-        textContent: z.string().optional(), // for text
-      }))
-      .mutation(async ({ input }) => {
-        const db = await getDb();
-        if (!db) throw new Error("DB not available");
-        let imageUrl: string | null = null;
-        let imageKey: string | null = null;
-        if (input.type === "screenshot" && input.base64 && input.mimeType) {
-          const { storagePut } = await import("./storage");
-          const buffer = Buffer.from(input.base64, "base64");
-          const ext = input.mimeType.split("/")[1] ?? "png";
-          const key = `whatsapp-history/${Date.now()}-${input.fileName ?? "screenshot"}.${ext}`;
-          const result = await storagePut(key, buffer, input.mimeType);
-          imageUrl = result.url;
-          imageKey = key;
-        }
-        const result = await db.insert(whatsappChatHistory).values({
-          label: input.label,
-          type: input.type,
-          fileName: input.fileName ?? null,
-          imageUrl,
-          imageKey,
-          textContent: input.type === "chat_text" ? (input.textContent ?? null) : null,
-          mimeType: input.mimeType ?? null,
-        });
-        return { id: Number(result[0].insertId) };
-      }),
 
     /**
      * List all saved chat history items.
@@ -3432,115 +3271,6 @@ Return ONLY valid JSON, no markdown, no explanation.`
         }
 
         return { messages, totalCount, hasMore: messages.length < totalCount, searchedAll: false };
-      }),
-
-    /**
-     * 会話を取り込む。同じ内容を再投入しても dedupeKey で弾かれるので、
-     * 「前回の続きから」でも「まるごと貼り直し」でも同じ結果になる。
-     */
-    importChat: protectedProcedure
-      .input(
-        z.object({
-          name: z.string().min(1),
-          rawText: z.string().min(1),
-          isGroup: z.boolean().optional(),
-          /** 自分の発言として扱う送信者名（WhatsApp上の自分の表示名） */
-          ownerNames: z.array(z.string()).optional(),
-          /** この日時より古いメッセージは取り込まない（ISO文字列） */
-          since: z.string().optional(),
-        }),
-      )
-      .mutation(async ({ input }) => {
-        const db = await getDb();
-        if (!db) throw new Error("DB connection failed");
-
-        const parsed = parseWhatsAppExport(input.rawText);
-        if (parsed.length === 0) {
-          throw new Error("メッセージを1件も読み取れませんでした。フォーマットを確認してください。");
-        }
-
-        const since = input.since ? new Date(input.since) : null;
-        const inRange = since ? parsed.filter((m) => m.sentAt >= since) : parsed;
-        if (inRange.length === 0) {
-          throw new Error("指定期間内のメッセージがありませんでした。");
-        }
-
-        // 相手（会話）を用意する
-        const existing = await db
-          .select()
-          .from(whatsappConversations)
-          .where(eq(whatsappConversations.name, input.name))
-          .limit(1);
-
-        let conversationId: number;
-        if (existing.length > 0) {
-          conversationId = existing[0].id;
-        } else {
-          await db.insert(whatsappConversations).values({
-            name: input.name,
-            isGroup: input.isGroup ?? false,
-          });
-          const created = await db
-            .select()
-            .from(whatsappConversations)
-            .where(eq(whatsappConversations.name, input.name))
-            .limit(1);
-          if (created.length === 0) throw new Error("会話の作成に失敗しました");
-          conversationId = created[0].id;
-        }
-
-        // 既存の dedupeKey を引いて、重複を先に落とす
-        const known = await db
-          .select({ dedupeKey: whatsappMessages.dedupeKey })
-          .from(whatsappMessages)
-          .where(eq(whatsappMessages.conversationId, conversationId));
-        const knownKeys = new Set(known.map((k) => k.dedupeKey));
-
-        const rows = inRange
-          .map((m) => ({
-            conversationId,
-            sender: m.sender,
-            isOutgoing: isOwnerSender(m.sender, input.ownerNames ?? []),
-            sentAt: m.sentAt,
-            body: m.body,
-            translationSkipped: looksJapanese(m.body),
-            dedupeKey: makeDedupeKey(input.name, m.sentAt, m.body),
-          }))
-          .filter((r) => {
-            if (knownKeys.has(r.dedupeKey)) return false;
-            knownKeys.add(r.dedupeKey); // 同一取り込み内の重複も落とす
-            return true;
-          });
-
-        for (let i = 0; i < rows.length; i += 100) {
-          await db.insert(whatsappMessages).values(rows.slice(i, i + 100));
-        }
-
-        const bounds = await db
-          .select({
-            first: sql<string | null>`min(${whatsappMessages.sentAt})`,
-            last: sql<string | null>`max(${whatsappMessages.sentAt})`,
-          })
-          .from(whatsappMessages)
-          .where(eq(whatsappMessages.conversationId, conversationId));
-
-        await db
-          .update(whatsappConversations)
-          .set({
-            isGroup: input.isGroup ?? existing[0]?.isGroup ?? false,
-            firstMessageAt: bounds[0]?.first ? new Date(bounds[0].first) : null,
-            lastMessageAt: bounds[0]?.last ? new Date(bounds[0].last) : null,
-            importedAt: new Date(),
-          })
-          .where(eq(whatsappConversations.id, conversationId));
-
-        return {
-          conversationId,
-          parsed: parsed.length,
-          imported: rows.length,
-          skippedDuplicates: inRange.length - rows.length,
-          skippedOutOfRange: parsed.length - inRange.length,
-        };
       }),
 
     /** 未翻訳のメッセージをまとめて日本語にする。conversationId 省略で全会話が対象。 */

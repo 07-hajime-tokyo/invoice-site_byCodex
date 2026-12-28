@@ -12,6 +12,7 @@ import {
 } from "../../shared/invoiceKey";
 import {
   emptyStocktakeState,
+  SCAN_BATCH_SIZE,
   stocktakeCode,
   stocktakeScanResult,
   summarizeStocktake,
@@ -209,6 +210,10 @@ export const stocktakeRouter = router({
       z.object({
         id,
         action: z.discriminatedUnion("type", [
+          z.object({
+            type: z.literal("batch"),
+            codes: z.array(z.string().length(7)).min(1).max(SCAN_BATCH_SIZE),
+          }),
           z.object({ type: z.literal("scan"), code: z.string().max(100) }),
           z.object({
             type: z.literal("manual"),
@@ -238,7 +243,41 @@ export const stocktakeRouter = router({
         );
         let message = "保存しました";
         const action = input.action;
-        if (action.type === "scan") {
+        if (action.type === "batch") {
+          const seen = new Set(state.scans.map(s => s.code));
+          const codes = action.codes.map(stocktakeCode);
+          let stock = 0,
+            boxes = 0,
+            duplicates = 0;
+          const exceptions: string[] = [];
+          const at = new Date().toISOString();
+          for (const code of codes) {
+            if (seen.has(code)) {
+              duplicates++;
+              continue;
+            }
+            seen.add(code);
+            state.scans.push({ code, at, operator });
+            const { kind } = stocktakeScanResult(snapshot, code);
+            if (kind === "stock") stock++;
+            else if (kind === "box" || kind === "packed") boxes++;
+            else exceptions.push(code);
+          }
+          message = [
+            "読取 " + codes.length + "件",
+            "在庫一致 " + stock + "件",
+            "重複 " + duplicates + "件",
+            "箱・封入済み " + boxes + "件",
+            "要確認 " + exceptions.length + "件",
+          ].join(" ／ ");
+          if (exceptions.length)
+            message +=
+              "（" +
+              exceptions.slice(0, 10).join("、") +
+              (exceptions.length > 10 ? " ほか" : "") +
+              "）";
+          if (duplicates === codes.length) return { ...session, message };
+        } else if (action.type === "scan") {
           const code = stocktakeCode(action.code);
           if (state.scans.some(s => s.code === code))
             return {

@@ -193,9 +193,11 @@ export default function MonthlyReport() {
     onError: (e) => toast.error(`保存失敗: ${e.message}`),
   });
 
+  const snapshotUtils=trpc.useUtils();
   // 日次スナップショットの手動保存
   const captureSnapshotMutation = trpc.inventory.snapshot.capture.useMutation({
     onSuccess: (result) => {
+      void snapshotUtils.inventory.snapshot.list.invalidate();
       if (result.saved) toast.success(`${result.date} のスナップショットを保存しました`);
       else toast.info(`${result.date} のスナップショットは既に保存されています`);
     },
@@ -716,10 +718,7 @@ export default function MonthlyReport() {
                       className="ml-auto h-8 text-xs"
                       disabled={captureSnapshotMutation.isPending}
                       onClick={() =>
-                        captureSnapshotMutation.mutate({
-                          inventorySummaryJson: JSON.stringify(previewData.inventorySummary),
-                          invoiceListJson: JSON.stringify(previewData.invoiceList),
-                        })
+                        captureSnapshotMutation.mutate({})
                       }
                     >
                       <Save className="mr-1 h-3.5 w-3.5" />

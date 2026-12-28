@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { todayInJst } from "@shared/inventorySnapshot";
+import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,14 +20,14 @@ import {
 
 function fmt(n: number | null | undefined): string {
   if (n == null) return "-";
-  return `¥${Math.round(n).toLocaleString("ja-JP")}`;
+  return `¥${n.toLocaleString("ja-JP", { maximumFractionDigits: 2 })}`;
 }
 
 function fmtDateTime(value: unknown): string {
   if (!value) return "-";
   const date = value instanceof Date ? value : new Date(String(value));
   if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleString("ja-JP", { timeZone:"Asia/Tokyo",month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 const CHANGE_TYPE_LABELS: Record<string, string> = {
@@ -43,6 +45,8 @@ export default function InventoryTrend() {
   const {
     data: snapshots = [],
     isLoading: snapshotsLoading,
+    isFetching,
+    error: snapshotError,
     refetch: refetchSnapshots,
   } = trpc.inventory.snapshot.list.useQuery({ limit: 120 });
 
@@ -52,15 +56,26 @@ export default function InventoryTrend() {
     refetch: refetchLogs,
   } = trpc.inventory.inventoryMemo.listAll.useQuery({ limit: 500 });
 
+  const utils = trpc.useUtils();
+  const today = todayInJst();
+  const savedToday = snapshots.some(row=>row.date===today);
+  const capture = trpc.inventory.snapshot.capture.useMutation({
+    onSuccess: async result=>{
+      toast.success(result.saved ? result.date+" の在庫を保存しました" : "同じ日の記録があります");
+      await utils.inventory.snapshot.list.invalidate();
+    },
+    onError: error=>toast.error("保存できませんでした。"+error.message),
+  });
+
   /** グラフは古い順に並べる */
   const chartData = useMemo(() => {
     return snapshots
       .filter((row) => row.breakdown != null)
       .map((row) => ({
         date: row.date.slice(5),
-        売り先未定: Math.round(row.breakdown!.unassignedAmount),
-        売り先決定済み: Math.round(row.breakdown!.assignedAmount),
-        合計: Math.round(row.breakdown!.totalAmount),
+        売り先未定: row.breakdown!.unassignedAmount,
+        売り先決定済み: row.breakdown!.assignedAmount,
+        合計: row.breakdown!.totalAmount,
       }))
       .reverse();
   }, [snapshots]);
@@ -96,27 +111,36 @@ export default function InventoryTrend() {
             在庫金額の推移（日次スナップショット）
             <Badge variant="secondary">{snapshots.length}日分</Badge>
             <span className="text-xs font-normal text-muted-foreground">
-              毎日23:50 JSTに自動保存されます
+              毎日23時台（日本時間）に自動保存予定
             </span>
             <Button
               size="sm"
-              variant="ghost"
               className="ml-auto h-8"
+              disabled={capture.isPending||isFetching||!!snapshotError}
+              onClick={()=>{
+                if(savedToday && !window.confirm("今日の記録を現在の在庫で更新しますか？")) return;
+                capture.mutate({force:savedToday});
+              }}>
+              {capture.isPending?"保存中…":savedToday?"今日の記録を更新":"今日の在庫を保存"}
+            </Button>
+            <Button size="sm" variant="ghost" aria-label="推移を再読込"
               onClick={() => refetchSnapshots()}
-              disabled={snapshotsLoading}
+              disabled={isFetching||capture.isPending}
             >
-              <RefreshCw className={`h-4 w-4 ${snapshotsLoading ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
             </Button>
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {snapshots.length === 0 ? (
+          {snapshotError && <p role="alert" className="text-sm text-destructive">日次記録を取得できません。{snapshotError.message}</p>}
+          {capture.error && <p role="alert" className="text-sm text-destructive">日次保存に失敗しました。再度お試しください。</p>}
+          {snapshotsLoading ? <p>日次記録を読み込んでいます…</p> : !snapshots.length && snapshotError ? null : snapshots.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">
-              まだスナップショットがありません。月次棚卸し画面の「今日のスナップショットを保存」から手動で作るか、
-              翌日の自動保存をお待ちください。
+              日次記録はまだありません。「今日の在庫を保存」で最初の記録を作れます。
             </p>
           ) : (
             <>
+              <p className="mb-2 text-xs text-muted-foreground">最終保存 {snapshots[0].date}（{fmtDateTime(snapshots[0].createdAt)}） ／ 保存日のみ表示。金額差は前回の保存分との比較です。</p>
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={chartData} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
@@ -129,9 +153,9 @@ export default function InventoryTrend() {
                     />
                     <Tooltip formatter={(v: number) => fmt(v)} />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
-                    <Line type="monotone" dataKey="合計" stroke="#64748b" strokeWidth={1.5} dot={false} />
-                    <Line type="monotone" dataKey="売り先未定" stroke="#10b981" strokeWidth={2} dot={false} />
-                    <Line type="monotone" dataKey="売り先決定済み" stroke="#f59e0b" strokeWidth={1.5} dot={false} />
+                    <Line type="monotone" dataKey="合計" stroke="#64748b" strokeWidth={1.5} dot={{r:2}} />
+                    <Line type="monotone" dataKey="売り先未定" stroke="#10b981" strokeWidth={2} dot={{r:2}} />
+                    <Line type="monotone" dataKey="売り先決定済み" stroke="#f59e0b" strokeWidth={1.5} dot={{r:2}} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -144,14 +168,14 @@ export default function InventoryTrend() {
                       <th className="py-2 px-2 text-right">売り先未定</th>
                       <th className="py-2 px-2 text-right">売り先決定済み</th>
                       <th className="py-2 px-2 text-right">合計</th>
-                      <th className="py-2 px-2 text-right">前日差</th>
+                      <th className="py-2 px-2 text-right">前回差</th>
                       <th className="py-2 px-2 text-right">行/点</th>
                       <th className="py-2 px-2 text-left">保存者</th>
                     </tr>
                   </thead>
                   <tbody>
                     {tableRows.map((row) => (
-                      <tr key={row.id} className="border-b last:border-0">
+                      <tr key={row.date} className="border-b last:border-0">
                         <td className="py-1.5 px-2 tabular-nums">{row.date}</td>
                         <td className="py-1.5 px-2 text-right tabular-nums font-medium text-emerald-600 dark:text-emerald-400">
                           {fmt(row.breakdown?.unassignedAmount)}

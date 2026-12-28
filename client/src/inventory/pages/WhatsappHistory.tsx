@@ -7,7 +7,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronUp,
-  Download,
   Languages,
   Loader2,
   MessageSquare,
@@ -20,16 +19,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
 
 type ViewMode = "both" | "original" | "ja";
@@ -97,10 +87,6 @@ export default function WhatsappHistory() {
   const [keyword, setKeyword] = useState("");
   /** 「過去の会話を確認」を押した回数。相手を変えたら 0 に戻す。 */
   const [expandCount, setExpandCount] = useState(0);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importName, setImportName] = useState("");
-  const [importText, setImportText] = useState("");
-
   const conversationsQuery = trpc.whatsappChats.listConversations.useQuery();
   const conversations = conversationsQuery.data ?? [];
 
@@ -140,21 +126,6 @@ export default function WhatsappHistory() {
   useEffect(() => {
     setExpandCount(0);
   }, [keyword]);
-
-  const importMutation = trpc.whatsappChats.importChat.useMutation({
-    onSuccess: (data) => {
-      toast.success(
-        `${data.imported}件を取り込みました（重複 ${data.skippedDuplicates}件をスキップ）`,
-      );
-      setImportOpen(false);
-      setImportText("");
-      setImportName("");
-      setSelectedId(data.conversationId);
-      conversationsQuery.refetch();
-      messagesQuery.refetch();
-    },
-    onError: (e) => toast.error(`取り込みエラー: ${e.message}`),
-  });
 
   const translateMutation = trpc.whatsappChats.translate.useMutation({
     onSuccess: (data) => {
@@ -228,15 +199,11 @@ export default function WhatsappHistory() {
             WhatsApp会話履歴
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            バイヤーとのやり取りを取り込んで、原文と日本語訳を並べて読み返せます。
+            保存済みの会話を、原文と日本語訳を並べて読み返せます。
             既定では直近{RECENT_DAYS}日ぶんを表示します。
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-            <Download size={14} className="mr-1.5" />
-            会話を取り込む
-          </Button>
           <Button
             size="sm"
             disabled={translateMutation.isPending || totalUntranslated === 0}
@@ -274,7 +241,7 @@ export default function WhatsappHistory() {
             )}
             {!conversationsQuery.isLoading && conversations.length === 0 && (
               <div className="p-4 text-sm text-muted-foreground">
-                まだ取り込まれていません。「会話を取り込む」から追加してください。
+                保存済みの会話はありません。
               </div>
             )}
             <div className="space-y-1">
@@ -465,52 +432,6 @@ export default function WhatsappHistory() {
         </Card>
       </div>
 
-      {/* 取り込みダイアログ */}
-      <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>会話を取り込む</DialogTitle>
-            <DialogDescription>
-              WhatsAppの「チャットをエクスポート」で書き出した本文、またはコピーしたやり取りを貼り付けてください。
-              同じ内容を二重に貼っても重複しません。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div>
-              <label className="text-xs font-medium">相手の名前</label>
-              <Input
-                value={importName}
-                onChange={(e) => setImportName(e.target.value)}
-                placeholder="例: ConsoleBros – Orders with Hajime"
-                className="mt-1"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-medium">会話本文</label>
-              <Textarea
-                value={importText}
-                onChange={(e) => setImportText(e.target.value)}
-                placeholder={"[13:32, 2026/7/25] Simon traut: Thank you very much\n[15:48, 2026/7/25] 自分: You're welcome!"}
-                className="mt-1 h-64 font-mono text-xs"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setImportOpen(false)}>
-              キャンセル
-            </Button>
-            <Button
-              disabled={!importName.trim() || !importText.trim() || importMutation.isPending}
-              onClick={() =>
-                importMutation.mutate({ name: importName.trim(), rawText: importText })
-              }
-            >
-              {importMutation.isPending && <Loader2 size={14} className="mr-1.5 animate-spin" />}
-              取り込む
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

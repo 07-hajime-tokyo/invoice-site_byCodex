@@ -73,7 +73,7 @@ export function registerCronRoutes(app: Express) {
         },
       });
       const preview = await caller.inventory.monthlyReport.preview();
-      const result = await captureDailySnapshot(preview, { createdBy: "cron" });
+      const result = await captureDailySnapshot(preview, { createdBy: "cron", capturedAt: now, force:true });
       res.json(result);
     } catch (error) {
       console.error("[cron/inventory-snapshot] failed", error);

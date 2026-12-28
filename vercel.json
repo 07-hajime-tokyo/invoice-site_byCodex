@@ -8,7 +8,7 @@
     },
     {
       "path": "/api/cron/inventory-snapshot",
-      "schedule": "50 14 * * *"
+      "schedule": "0 14 * * *"
     },
     {
       "path": "/api/cron/defective-yahoo-prices",

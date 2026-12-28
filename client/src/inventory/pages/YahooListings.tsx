@@ -1,3 +1,4 @@
+import { YahooDateEditor } from "../components/YahooDateEditor";
 import { useMemo, useState } from "react";
 import {
   Camera,
@@ -649,7 +650,10 @@ export default function YahooListings() {
   return (
     <div className="space-y-4 pb-24">
       <div>
-        <h1 className="text-2xl font-bold">ヤフオク出品</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-2xl font-bold">ヤフオク出品</h1>
+          <YahooDateEditor />
+        </div>
         <p className="mt-1 text-sm text-muted-foreground">
           出品待ちの在庫です。写真を足して、タイトルと説明をコピーしてヤフオクへ貼ります。出品そのものは人が行います。
         </p>

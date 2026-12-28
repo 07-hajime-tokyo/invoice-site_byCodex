@@ -1,3 +1,4 @@
+import { YahooDateEditor } from "../components/YahooDateEditor";
 import { useState, useMemo, useEffect, Fragment } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -298,6 +299,7 @@ function formatPrice(price: number | undefined | null): string {
 function formatDate(date: Date | string) {
   const d = new Date(date);
   return d.toLocaleString("ja-JP", {
+    timeZone: "Asia/Tokyo",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -2189,7 +2191,8 @@ export default function DeliveryHistory() {
             過去の出庫処理履歴 ({histories?.length ?? 0} 件)
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <YahooDateEditor />
           {histories && histories.length > 0 && (
             <Button
               variant="outline"

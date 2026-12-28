@@ -86,6 +86,30 @@ describe("stocktake storage boundary", () => {
     expect((await caller.start(input)).snapshot).toEqual(first.snapshot);
     expect(queries.filter(q => q.startsWith("INSERT"))).toHaveLength(1);
   });
+  it("saves a scanner batch once, separates exceptions and ignores retries", async () => {
+    const caller = stocktakeRouter.createCaller(context);
+    const input = {
+      id: sessionId,
+      action: {
+        type: "batch" as const,
+        codes: ["AAAAAAA", "BBBBBBB", "ZZZZZZZ", "AAAAAAA"],
+      },
+    };
+    const result = await caller.record(input);
+    expect(result.message).toContain("在庫一致 2件 ／ 重複 1件");
+    expect(result.message).toContain("要確認 1件（ZZZZZZZ）");
+    expect((await caller.record(input)).state.scans).toHaveLength(3);
+    expect(stored.revision).toBe(1);
+    await expect(
+      caller.record({
+        id: sessionId,
+        action: { type: "batch", codes: ["CCCCCCC", "ZZZZZZ0"] },
+      })
+    ).rejects.toThrow();
+    expect((await caller.get({ id: sessionId })).state.scans).toHaveLength(3);
+    stored.status = "completed";
+    await expect(caller.record(input)).rejects.toThrow("確定済み");
+  });
   it("requires authentication", async () => {
     await expect(
       stocktakeRouter

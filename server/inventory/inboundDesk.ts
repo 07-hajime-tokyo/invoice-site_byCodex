@@ -1,3 +1,4 @@
+import { shippedDay } from "./yahooShipment";
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, gt, gte, inArray, isNull, like, lt, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -882,7 +883,7 @@ export const inboundDeskRouter = router({
   markListingShipped: protectedProcedure
     .input(z.object({
       labelId: z.string().min(1).max(80),
-      shippedOn: z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/).optional(),
+      shippedOn: shippedDay.optional(),
       operatorName: z.string().max(200).optional(),
     }))
     .mutation(async ({ input, ctx }) => {
@@ -928,6 +929,7 @@ export const inboundDeskRouter = router({
       const stamp = new Date(shippedAt.getTime() + 9 * 60 * 60 * 1_000)
         .toISOString().slice(2, 10).replace(/-/g, "");
       const deliveryHistoryId = await createDeliveryHistory({
+        createdAt: shippedAt,
         deliveryNo: `ヤフオク${stamp}`,
         zaicoDeliveryId: null,
         itemsJson: JSON.stringify([{

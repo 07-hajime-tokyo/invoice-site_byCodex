@@ -1,25 +1,15 @@
-/**
- * 日次在庫スナップショット
- *
- * 月次棚卸しレポートは「今この瞬間の在庫」しか返せず、対象年月を変えても中身は変わらない。
- * そのため過去の月末在庫を後から取り出す手段が無く、6月末の確定に2週間かかっていた。
- *
- * ここでは毎日1回、在庫の姿を monthly_reports へ保存して履歴を残す。
- * 専用テーブルを作らないのは、本番DBのマイグレーションを伴わずに運用へ乗せるため。
- * 月次レポートとは label の接頭辞（[日次] YYYY-MM-DD）で区別する。
- */
-
 import {
   buildDailySnapshotLabel,
   buildSnapshotBreakdown,
   parseDailySnapshotDate,
   todayInJst,
-  yearMonthOf,
   type SnapshotBreakdown,
   type SnapshotInventoryRow,
   type SnapshotInvoiceRow,
 } from "@shared/inventorySnapshot";
-import { createMonthlyReport, getMonthlyReports } from "./db";
+import { getDb, getMonthlyReports } from "./db";
+import { desc, like, sql } from "drizzle-orm";
+import { monthlyReports } from "../../drizzle/schema";
 
 export type SnapshotPreviewData = {
   inventorySummary: SnapshotInventoryRow[];
@@ -28,49 +18,156 @@ export type SnapshotPreviewData = {
 
 export type CaptureResult =
   | { saved: true; date: string; id: number; breakdown: SnapshotBreakdown }
-  | { saved: false; date: string; reason: "already_exists"; breakdown?: undefined };
+  | {
+      saved: false;
+      date: string;
+      reason: "already_exists";
+      breakdown?: undefined;
+    };
 
-/** その日のスナップショットが既にあるか調べる */
-export async function findSnapshotByDate(date: string) {
-  // 日次は1日1件なので、直近200件を見れば十分（月次レポートが混ざっても数件）
-  const reports = await getMonthlyReports(200);
-  return reports.find((report) => parseDailySnapshotDate(report.label) === date) ?? null;
+// Old reports stored both payloads as TEXT (64 KiB each). Keep them readable
+// without changing the monthly report schema, and read only totals for new days.
+export const dailyDDL = sql`CREATE TABLE IF NOT EXISTS inventory_daily_snapshots (
+  snapshot_day varchar(10) PRIMARY KEY,
+  captured_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  captured_by varchar(200) NOT NULL,
+  breakdown_json longtext NOT NULL,
+  detail_json longtext NOT NULL
+)`;
+let ready: Promise<void> | undefined;
+async function database() {
+  const db = await getDb();
+  if (!db) throw new Error("在庫データベースに接続できません");
+  ready ??= db
+    .execute(dailyDDL)
+    .then(() => undefined)
+    .catch(e => {
+      ready = undefined;
+      throw e;
+    });
+  await ready;
+  return db;
 }
 
-/** 保存済みの日次スナップショットを新しい順で返す */
-export async function listDailySnapshots(limit = 120) {
-  const reports = await getMonthlyReports(400);
-  return reports
-    .map((report) => ({ report, date: parseDailySnapshotDate(report.label) }))
-    .filter((row): row is { report: (typeof reports)[number]; date: string } => row.date !== null)
-    .sort((a, b) => (a.date < b.date ? 1 : -1))
+type DailyRow = {
+  dayKey: string;
+  capturedAt: Date | string;
+  capturedBy: string;
+  totals: string;
+};
+type LegacyRow = {
+  id: number;
+  label: string | null;
+  createdBy: string | null;
+  createdAt: Date;
+  inventorySummaryJson: string | null;
+  invoiceListJson: string | null;
+};
+export function combineSnapshots(
+  current: DailyRow[],
+  legacy: LegacyRow[],
+  limit: number
+) {
+  const rows = new Map<
+    string,
+    {
+      id: number;
+      date: string;
+      createdBy: string | null;
+      createdAt: Date | string;
+      breakdown: SnapshotBreakdown | null;
+    }
+  >();
+  for (const row of current) {
+    const date = row.dayKey;
+    let breakdown: SnapshotBreakdown | null = null;
+    try {
+      breakdown = JSON.parse(row.totals);
+    } catch {
+      /* show unreadable day */
+    }
+    rows.set(date, {
+      id: Number(date.replaceAll("-", "")),
+      date,
+      createdBy: row.capturedBy,
+      createdAt: row.capturedAt,
+      breakdown,
+    });
+  }
+  for (const row of legacy) {
+    const date = parseDailySnapshotDate(row.label);
+    if (!date || rows.has(date)) continue;
+    let breakdown: SnapshotBreakdown | null = null;
+    try {
+      breakdown = buildSnapshotBreakdown(
+        JSON.parse(row.inventorySummaryJson ?? "null"),
+        JSON.parse(row.invoiceListJson ?? "[]")
+      );
+    } catch {
+      /* show unreadable day */
+    }
+    rows.set(date, {
+      id: row.id,
+      date,
+      createdBy: row.createdBy,
+      createdAt: row.createdAt,
+      breakdown,
+    });
+  }
+  return Array.from(rows.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, limit);
 }
 
-/**
- * 日次スナップショットを1件保存する。
- * 同じ日のものが既にあれば何もしない（cronの再実行・手動実行が重なっても増えない）。
- */
+export async function listDailySnapshots(limit = 120) {
+  if (!(await getDb()))
+    return combineSnapshots([], await getMonthlyReports(400), limit);
+  const db = await database();
+  const [rows] = await db.execute(
+    sql`SELECT snapshot_day AS dayKey,captured_at AS capturedAt,captured_by AS capturedBy,breakdown_json AS totals FROM inventory_daily_snapshots ORDER BY snapshot_day DESC LIMIT ${limit}`
+  );
+  const current = rows as unknown as DailyRow[];
+  const legacy =
+    current.length >= limit
+      ? []
+      : await db
+          .select()
+          .from(monthlyReports)
+          .where(like(monthlyReports.label, buildDailySnapshotLabel("%")))
+          .orderBy(desc(monthlyReports.label), desc(monthlyReports.id))
+          .limit(limit);
+  return combineSnapshots(current, legacy, limit);
+}
+
 export async function captureDailySnapshot(
   preview: SnapshotPreviewData,
-  options: { date?: string; force?: boolean; createdBy?: string | null } = {}
+  options: {
+    force?: boolean;
+    createdBy?: string | null;
+    capturedAt?: Date;
+  } = {}
 ): Promise<CaptureResult> {
-  const date = options.date ?? todayInJst();
-
-  if (!options.force) {
-    const existing = await findSnapshotByDate(date);
-    if (existing) return { saved: false, date, reason: "already_exists" };
-  }
-
-  const breakdown = buildSnapshotBreakdown(preview.inventorySummary, preview.invoiceList);
-
-  const id = await createMonthlyReport({
-    yearMonth: yearMonthOf(date),
-    label: buildDailySnapshotLabel(date),
-    inventorySummaryJson: JSON.stringify(preview.inventorySummary),
-    invoiceListJson: JSON.stringify(preview.invoiceList),
-    createdBy: options.createdBy ?? "daily-snapshot",
-  });
-
-  return { saved: true, date, id, breakdown };
+  const db = await database();
+  const capturedAt = options.capturedAt ?? new Date();
+  const date = todayInJst(capturedAt);
+  const breakdown = buildSnapshotBreakdown(
+    preview.inventorySummary,
+    preview.invoiceList
+  );
+  const author = (options.createdBy || "daily-snapshot").slice(0, 200);
+  // A scheduled evening capture supersedes an earlier manual capture.
+  // Never allow a slower concurrent request to restore an older snapshot.
+  const conflict = options.force
+    ? sql`ON DUPLICATE KEY UPDATE
+    captured_by=IF(captured_at<=VALUES(captured_at),VALUES(captured_by),captured_by),
+    breakdown_json=IF(captured_at<=VALUES(captured_at),VALUES(breakdown_json),breakdown_json),
+    detail_json=IF(captured_at<=VALUES(captured_at),VALUES(detail_json),detail_json),
+    captured_at=GREATEST(captured_at,VALUES(captured_at))`
+    : sql`ON DUPLICATE KEY UPDATE snapshot_day=snapshot_day`;
+  const [result] = await db.execute(sql`INSERT INTO inventory_daily_snapshots
+    (snapshot_day,captured_at,captured_by,breakdown_json,detail_json)
+    VALUES (${date},${capturedAt},${author},${JSON.stringify(breakdown)},${JSON.stringify(preview)}) ${conflict}`);
+  if (!Number((result as { affectedRows?: number }).affectedRows))
+    return { saved: false, date, reason: "already_exists" };
+  return { saved: true, date, id: Number(date.replaceAll("-", "")), breakdown };
 }

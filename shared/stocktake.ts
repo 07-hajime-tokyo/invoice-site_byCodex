@@ -50,6 +50,40 @@ export function stocktakeCode(raw: string) {
     );
   return code;
 }
+export const SCAN_BATCH_SIZE = 500;
+
+// Validate the complete input before queueing any codes. Never shift the
+// boundaries of the rest of a scan by stripping unexpected characters.
+export function splitStocktakeCodes(raw: string): string[] {
+  const codes: string[] = [];
+  for (const group of raw
+    .normalize("NFKC")
+    .trim()
+    .split(/[\s,、;\/]+/)) {
+    for (let i = 0; i < group.length; i += 7) {
+      const part = group.slice(i, i + 7);
+      if (
+        !/^[A-Za-z0-9]{7}$/.test(part) ||
+        !(
+          PRODUCT_LABEL_PATTERN.test(part.toUpperCase()) ||
+          OUTBOUND_BOX_CODE_PATTERN.test(part.toUpperCase())
+        )
+      ) {
+        throw new Error(
+          codes.length +
+            1 +
+            "件目「" +
+            part +
+            "」を確認してください。商品は英字7文字、箱はBと数字6桁です。"
+        );
+      }
+      codes.push(stocktakeCode(part));
+    }
+  }
+  if (!codes.length) throw new Error("QRを入力してください");
+  return codes;
+}
+
 export function stocktakeScanResult(snapshot: StocktakeSnapshot, code: string) {
   const box = snapshot.boxes.find(b => b.code === code);
   if (box)

@@ -40,6 +40,7 @@ import { systemRouter } from "../_core/systemRouter";
 import { protectedProcedure, router } from "../_core/trpc";
 import { aiInvestigationRouter } from "./aiInvestigation";
 import { actionItemsRouter } from "./actionItems";
+import { yahooShipmentRouter } from "./yahooShipment";
 import { inboundDeskRouter } from "./inboundDesk";
 import { addInboundReceipt, assertInboundQuantity } from "./inboundAccounting";
 import { stocktakeRouter } from './stocktake';
@@ -49,8 +50,8 @@ import { processInventoryDelivery } from "./deliveryService";
 import { restoreDeliveryItemsForInventory } from "./deliveryHistoryRestore";
 import { recordWorkLog, workLogsRouter } from "./workLogs";
 import { diffInventoryFields, recordInventoryChange } from "./changeLog";
-import { captureDailySnapshot, listDailySnapshots } from "./dailySnapshot";
-import { buildSnapshotBreakdown, parseDailySnapshotDate } from "@shared/inventorySnapshot";
+import { captureDailySnapshot, listDailySnapshots, type CaptureResult } from "./dailySnapshot";
+import { parseDailySnapshotDate } from "@shared/inventorySnapshot";
 import {
   testConnection,
   getPurchases,
@@ -3882,6 +3883,7 @@ export const inventoryRouter = router({
   system: systemRouter,
   actionItems: actionItemsRouter,
   inboundDesk: inboundDeskRouter,
+  yahooShipment: yahooShipmentRouter,
   outboundBoxes: outboundBoxesRouter,
   stocktake: stocktakeRouter,
   aiInvestigation: aiInvestigationRouter,
@@ -9157,49 +9159,14 @@ export const inventoryRouter = router({
      */
     list: publicProcedure
       .input(z.object({ limit: z.number().int().positive().max(400).default(120) }).optional())
-      .query(async ({ input }) => {
-        const rows = await listDailySnapshots(input?.limit ?? 120);
-        return rows.map(({ report, date }) => {
-          let breakdown = null;
-          try {
-            const inventorySummary = JSON.parse(report.inventorySummaryJson ?? "[]");
-            const invoiceList = JSON.parse(report.invoiceListJson ?? "[]");
-            breakdown = buildSnapshotBreakdown(inventorySummary, invoiceList);
-          } catch {
-            breakdown = null;
-          }
-          return {
-            id: report.id,
-            date,
-            label: report.label,
-            createdBy: report.createdBy,
-            createdAt: report.createdAt,
-            breakdown,
-          };
-        });
-      }),
+      .query(({input})=>listDailySnapshots(input?.limit??120)),
 
-    /**
-     * 手動でその日のスナップショットを保存する。
-     * 画面が持っているプレビュー結果をそのまま渡す（preview を再計算すると重いため）。
-     */
-    capture: publicProcedure
-      .input(z.object({
-        inventorySummaryJson: z.string(),
-        invoiceListJson: z.string(),
-        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        force: z.boolean().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const preview = {
-          inventorySummary: JSON.parse(input.inventorySummaryJson),
-          invoiceList: JSON.parse(input.invoiceListJson),
-        };
-        return captureDailySnapshot(preview, {
-          date: input.date,
-          force: input.force,
-          createdBy: (ctx as { user?: { name?: string } }).user?.name ?? "manual",
-        });
+    capture: protectedProcedure
+      .input(z.object({force:z.boolean().optional()}).optional())
+      .mutation(async ({input,ctx}): Promise<CaptureResult> => {
+        const capturedAt = new Date();
+        const preview = await inventoryRouter.createCaller(ctx).monthlyReport.preview();
+        return captureDailySnapshot(preview,{capturedAt,force:input?.force,createdBy:ctx.user.name||ctx.user.email||"manual"});
       }),
   }),
 
