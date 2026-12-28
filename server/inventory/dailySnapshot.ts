@@ -51,7 +51,7 @@ async function database() {
 
 type DailyRow = {
   dayKey: string;
-  capturedAt: Date | string;
+  capturedSeconds: string | number;
   capturedBy: string;
   totals: string;
 };
@@ -90,7 +90,8 @@ export function combineSnapshots(
       id: Number(date.replaceAll("-", "")),
       date,
       createdBy: row.capturedBy,
-      createdAt: row.capturedAt,
+      // Raw timestamp strings carry no offset. Return an instant to the browser.
+      createdAt: new Date(Number(row.capturedSeconds) * 1000),
       breakdown,
     });
   }
@@ -124,7 +125,7 @@ export async function listDailySnapshots(limit = 120) {
     return combineSnapshots([], await getMonthlyReports(400), limit);
   const db = await database();
   const [rows] = await db.execute(
-    sql`SELECT snapshot_day AS dayKey,captured_at AS capturedAt,captured_by AS capturedBy,breakdown_json AS totals FROM inventory_daily_snapshots ORDER BY snapshot_day DESC LIMIT ${limit}`
+    sql`SELECT snapshot_day AS dayKey,UNIX_TIMESTAMP(captured_at) AS capturedSeconds,captured_by AS capturedBy,breakdown_json AS totals FROM inventory_daily_snapshots ORDER BY snapshot_day DESC LIMIT ${limit}`
   );
   const current = rows as unknown as DailyRow[];
   const legacy =

@@ -17,7 +17,7 @@ it("merges previous daily reports once and preserves gaps", () => {
   };
   const current = {
     dayKey: "2025-12-03",
-    capturedAt: new Date(),
+    capturedSeconds: String(Date.parse("2025-12-02T23:20:00Z") / 1000),
     capturedBy: "cron",
     totals: JSON.stringify({ totalAmount: 456 }),
   };
@@ -31,6 +31,7 @@ it("merges previous daily reports once and preserves gaps", () => {
     ],
     120
   );
+  expect(list[0].createdAt).toEqual(new Date("2025-12-03T08:20:00+09:00"));
   expect(list.map(r => [r.date, r.breakdown?.totalAmount])).toEqual([
     ["2025-12-03", 456],
     ["2025-12-01", 301.5],
