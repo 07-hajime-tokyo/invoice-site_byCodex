@@ -51,6 +51,7 @@ import { restoreDeliveryItemsForInventory } from "./deliveryHistoryRestore";
 import { recordWorkLog, workLogsRouter } from "./workLogs";
 import { diffInventoryFields, recordInventoryChange } from "./changeLog";
 import { captureDailySnapshot, listDailySnapshots, type CaptureResult } from "./dailySnapshot";
+import { groupCurrentStock } from "./currentStock";
 import { parseDailySnapshotDate } from "@shared/inventorySnapshot";
 import {
   testConnection,
@@ -9318,6 +9319,7 @@ export const inventoryRouter = router({
 
       // 6. 在庫金額サマリー（カテゴリ×商品別）
       type InventorySummaryItem = {
+        inventoryId: number;
         category: string;
         managementNo: string;
         title: string;
@@ -9339,7 +9341,7 @@ export const inventoryRouter = router({
         }
         const category = inv.categories?.[0] ?? inv.category ?? "未分類";
         const managementNo = String(inv.etc ?? "").split(",")[0]?.trim() ?? "";
-        inventorySummary.push({ category, managementNo, title: inv.title, quantity: qty, unitPrice, totalValue: unitPrice != null ? unitPrice * qty : null });
+        inventorySummary.push({ inventoryId: inv.id, category, managementNo, title: inv.title, quantity: qty, unitPrice, totalValue: unitPrice != null ? unitPrice * qty : null });
       }
       inventorySummary.sort((a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title) || a.managementNo.localeCompare(b.managementNo, "ja", { numeric: true }));
 
@@ -9408,28 +9410,8 @@ export const inventoryRouter = router({
         invoiceNoSet.add(invoiceNo);
       }
 
-      const stockByInvoice = new Map<string, StockItemForReport[]>();
-      for (const inv of inventories) {
-        const mgmtNo = inv.etc ?? "";
-        const firstPart = mgmtNo.split(",")[0]?.trim() ?? "";
-        const invoiceNo = invoiceNoPrefixFromDeliveryNo(firstPart);
-        if (!invoiceNo) continue;
-        // 対象インボイスNoに含まれる商品のみ表示
-        if (!invoiceNoSet.has(invoiceNo)) continue;
-        const qty = typeof inv.quantity === "number" ? inv.quantity : parseInt(String(inv.quantity), 10) || 0;
-        if (qty <= 0) continue;
-        let unitPrice: number | null = null;
-        if (inv.optional_attributes) {
-          const priceAttr = inv.optional_attributes.find((a: { name: string; value: string | null }) => a.name === "仕入単価");
-          if (priceAttr?.value) unitPrice = parseMoneyNumber(priceAttr.value);
-        }
-        if (unitPrice == null && inv.unit_price != null) unitPrice = parseMoneyNumber(inv.unit_price);
-        const category = inv.categories?.[0] ?? inv.category ?? "未分類";
-        const item: StockItemForReport = { inventoryId: inv.id, title: inv.title, quantity: qty, unitPrice, managementNo: firstPart, category };
-        const arr = stockByInvoice.get(invoiceNo) ?? [];
-        arr.push(item);
-        stockByInvoice.set(invoiceNo, arr);
-      }
+      // 在庫数・原価の正本は集計時点の在庫。過去の入庫数を足し戻さない。
+      const stockByInvoice = groupCurrentStock(inventorySummary, invoiceNoSet, allPurchaseHistories);
 
       // 8. 出庫履歴を全件取得してインボイスNoでグループ化
       type DeliveryItemForReport = {
@@ -9528,42 +9510,6 @@ export const inventoryRouter = router({
         } else {
           purchaseByInvoice.set(invoiceNo, filtered);
         }
-      }
-
-      // 9d. 入庫済み・未出庫の商品を stockByInvoice に追加
-      // purchase_histories に記録があり、出庫済みでなく、Zaico在庫一覧に既に存在しない商品を追加
-      // stockByInvoice に既にある inventoryId は重複追加しない
-      const stockInventoryIds = new Set<number>();
-      for (const items of Array.from(stockByInvoice.values())) {
-        for (const si of items) stockInventoryIds.add(si.inventoryId);
-      }
-
-      for (const ph of allPurchaseHistories) {
-        if (ph.cancelled !== 0) continue; // 取り消し済みは除外
-        if (!ph.inventoryId) continue;
-        if (deliveredInventoryIds.has(ph.inventoryId)) continue; // 出庫済みは除外
-        if (stockInventoryIds.has(ph.inventoryId)) continue; // 既にZaico在庫一覧に存在する
-        // 管理番号からインボイスNoを抽出
-        const mgmtNo = ph.kanriNo ?? "";
-        const firstPart = mgmtNo.split(",")[0]?.trim() ?? "";
-        const invoiceNo = invoiceNoPrefixFromDeliveryNo(firstPart);
-        if (!invoiceNo) continue;
-        // 仕入単価
-        const unitPrice = ph.unitPrice != null ? parseFloat(ph.unitPrice) : null;
-        const qty = parseInt(String(ph.quantity), 10) || 0;
-        if (qty <= 0) continue;
-        const item: StockItemForReport = {
-          inventoryId: ph.inventoryId,
-          title: ph.title,
-          quantity: qty,
-          unitPrice,
-          managementNo: firstPart,
-          category: ph.category ?? "未分類",
-        };
-        const arr = stockByInvoice.get(invoiceNo) ?? [];
-        arr.push(item);
-        stockByInvoice.set(invoiceNo, arr);
-        stockInventoryIds.add(ph.inventoryId); // 重複追加防止
       }
 
       // 9. 支払い済み・未完了インボイスを抽出
